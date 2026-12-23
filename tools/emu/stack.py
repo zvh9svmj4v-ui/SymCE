@@ -33,9 +33,9 @@ def K(s, slow=False):
         m = re.match(r"[A-Z]{3,}\(", s[i:])
         if m:
             out.append(cmdkeys.spell(m.group()[:-1])); i += m.end(); continue
-        for lit, k in (("e^(", "2nd ln"), ("abs(", "math right 1"), ("sin(", "sin"), ("cos(", "cos"), ("tan(", "tan"), ("log(", "log"), ("ln(", "ln"), ("√(", "2nd ^2"), ("ᴇ", "2nd ,"), ("π", "2nd ^"), ("≤", "2nd math 6"), (">", "2nd math 3"),
+        for lit, k in (("e^(", "2nd ln"), ("abs(", "math right 1"), ("sin(", "sin"), ("cos(", "cos"), ("tan(", "tan"), ("log(", "log"), ("ln(", "ln"), ("√(", "2nd ^2"), ("ᴇ", "2nd ,"), ("π", "2nd ^"), ("≤", "2nd math 6"), (">", "2nd math 3"), ("<", "2nd math 5"), ("{", "2nd ("), ("}", "2nd )"), ("!", "math right right right 4 w400"),
                        (" and ", "w400 2nd math right 1 w400 w400"), ("''", "2nd apps 2 w400 2nd apps 2 w400"), ("'", "2nd apps 2 w400"), ("=", "2nd math 1 w400"),
-                       ("[", "2nd *"), ("]", "2nd -")):
+                       ("ⅈ", "2nd dp"), ("[", "2nd *"), ("]", "2nd -")):
             if s.startswith(lit, i):
                 out.append(k); i += len(lit); break
         else:
@@ -65,7 +65,29 @@ CASES = [
     ("solve_exp_mix", "STEPS(SOLVE(2^(X+1)=3^X,X))", 0),
     ("solve_trig", "STEPS(SOLVE(2sin(2X+π/3)=1,X))", 0),
     ("solve_trig_bnd", "STEPS(SOLVE(tan(X)=1,X,0,3π))", 0),
+    ("solve_trig_pyth", "STEPS(SOLVE(cos(2X)=sin(X),X))", 0),
+    ("solve_trig_bar", "STEPS(SOLVE(tan(X)+1/tan(X)=2,X))", 0),
+    ("solve_trig_pyth_bnd", "STEPS(SOLVE(2cos(X)^2+3sin(X)=3,X,0,2π))", 0),
+    ("solve_nonlin", "STEPS(SOLVE({X^2+Y^2=5,X*Y=2},{X,Y}))", 0),
+    ("solve_nonlin_sq", "STEPS(SOLVE({X^2+Y^2=13,X^2-Y^2=5},{X,Y}))", 0),
+    ("solve_biquad", "STEPS(SOLVE(X^4-5X^2+2=0,X))", 0),
+    ("csolve_biquad", "STEPS(CSOLVE(X^4+1=0,X))", 0),
+    ("fmin_trig", "STEPS(FMIN(sin(2X+1),X,0,3))", 1),
+    ("fmax_trig", "FMAX(cos(X)+2,X)", 1),
+    ("expand_i", "STEPS(EXPAND((X+2ⅈ)^5))", 0),
+    ("solve_2exp", "STEPS(SOLVE(2^X=5e^(X),X))", 0),
+    ("solve_and", "STEPS(SOLVE(3X+2>5 and X<4,X))", 1),
+    ("solve_and_quad", "STEPS(SOLVE(X^2-5X+6>0 and X^2<20 and X<4,X))", 0),
+    ("solve_and_rat", "STEPS(SOLVE((X+1)/(X-2)>3 and X^4-5X^2+4<0,X))", 0),
+    ("solve_and_ln", "STEPS(SOLVE(ln(X)+ln(X-3)=ln(10) and X>0,X))", 1),
     ("solve_logs", "STEPS(SOLVE(log(X)+log(X-3)=1,X))", 0),
+    ("int_qroot", "STEPS(INTEGRAL(X^2*√(4-X^2),X,0,1))", 0),
+    ("int_qtrig", "STEPS(INTEGRAL(√(3+2X-X^2),X,0,1))", 0),
+    ("int_qln", "STEPS(INTEGRAL((2X+3)*√(X^2+2X+5),X))", 0),
+    ("lim_tanpole", "STEPS(LIMIT(tan(2X),X,π/4,1))", 0),
+    ("sum_fact", "STEPS(SUM(3X*2^X/X!,X,9,ᴇ99))", 0),
+    ("int_sinodd", "STEPS(INTEGRAL(cos(X)^7,X,0,1))", 0),
+    ("int_lnpow", "STEPS(INTEGRAL(X^3*ln(X)^4,X,1,2))", 0),
     ("int_usub", "STEPS(INTEGRAL(X*√(X^2+1),X))", 0),
     ("int_atan_cs", "STEPS(INTEGRAL(1/(X^2+2X+5),X))", 0),
     ("int_pi_lim", "STEPS(INTEGRAL(sin(X)^2,X,0,π))", 0),
@@ -108,6 +130,19 @@ CASES = [
     ("lim_conj", "STEPS(LIMIT((√(X+4)-2)/X,X,0))", 0),
     ("lim_scale", "STEPS(LIMIT(ln(X)/X,X,ᴇ99))", 0),
     ("lim_1inf", "STEPS(LIMIT((1+1/X)^X,X,ᴇ99))", 0),
+    ("solve_sincos", "STEPS(SOLVE(sin(X)=cos(X),X))", 0),
+    ("solve_dbl", "SOLVE(sin(2X)=cos(X),X)", 0),
+    ("solve_dbl_bnd", "SOLVE(cos(2X)=cos(X),X,0,2π)", 0),
+    ("solve_arc2", "STEPS(SOLVE(12sin(X)^2-7sin(X)+1=0,X))", 0),
+    ("solve_abs2", "SOLVE(abs(X-1)=abs(X+2),X)", 0),
+    ("solve_rt2", "SOLVE(√(X+5)-√(X)=1,X)", 0),
+    ("nsolve_sin5", "NSOLVE(sin(sin(sin(sin(sin(X)))))=.5,X)", 0),
+    ("nsolve_pow5", "NSOLVE((((((X^X)))))=5,X,2)", 0),
+    ("nsolve_expln", "NSOLVE(e^(sin(ln(abs(X^X))))=2,X,2)", 0),
+    ("int_nest", "INTEGRAL(cos(X)*e^(sin(X)),X,0,1)", 0),
+    ("int_nest_steps", "STEPS(INTEGRAL(cos(X)*e^(sin(X)),X,0,1))", 0),
+    ("int_nest_ln", "INTEGRAL(cos(X)*ln(sin(X)),X,1,2)", 0),
+    ("derivat_nest", "DERIVAT(ln(sin(X)),X,1)", 0),
     ("lim_0pow", "STEPS(LIMIT(X^X,X,0,1))", 0),
     ("sum_tel", "STEPS(SUM(1/(X(X+1)(X+2)),X,1,ᴇ99))", 0),
     ("sum_geo", "STEPS(SUM(5*(.9)^X,X,0,ᴇ99))", 0),
@@ -142,8 +177,9 @@ def read2(*stages):
             elif k[0] == "w" and k[1:].isdigit(): seq.append("delay|" + k[1:])
             elif k == "L": seq.extend(["action|launch", "delay|4000"])
             elif k == "C": seq.extend(["action|useClassic", "delay|1500"])
-            elif k == "dp": seq.extend(["key|.", "delay|200"])
-            else: seq.extend(["key|" + k, "delay|200"])
+            else:                       # down 100 ms like a finger: a tap (key|) can fall between two keypad scans and be lost
+                k = "." if k == "dp" else k
+                seq.extend(["hold|" + k, "delay|100", "release|" + k, "delay|100"])
     def hash_(rng, phase):
         for name, addr, length in rng:
             for off in range(0, length, 4):
@@ -206,12 +242,12 @@ def main():
         ref = None                                  # Classic's edit-buffer bytes: MathPrint must hold the same tokens
         for mode, pro in (("Classic", CLASSIC), ("MathPrint", MATHPRINT))[:1 + mp]:
             for attempt in range(1, TRIES + 1):         # keys are sometimes dropped: type again, and only a verified entry is a measurement
-                t, buf, calls, low, sp, home = run(pro, entry, mode, "%s_%s" % (name, mode), attempt % 2 == 0)   # even attempts wait around ALPHA
+                t, buf, calls, low, sp, home = run(pro + "w%d " % (attempt * 170 - 169), entry, mode, "%s_%s" % (name, mode), attempt % 2 == 0)   # even attempts wait around ALPHA; each starts at another moment: the OS's battery check eats a key at a fixed one
                 if mode == "Classic":
-                    ok = buf is not None and norm(entry.replace("e^(", ".^(").replace("\u2264", ".").replace("[", ".").replace("\u03c0", ".").replace("\u1d07", ".").replace("\u221a", ".")) in norm(t)   # the home font draws e, <=, [ as .
+                    ok = buf is not None and norm(entry.replace("ⅈ", ".").replace("e^(", ".^(").replace("\u2264", ".").replace("[", ".").replace("\u03c0", ".").replace("\u1d07", ".").replace("\u221a", ".")) in norm(t)   # the home font draws e, <=, [ as .
                 else:
                     ok = buf is not None and buf == ref
-                if ok: break
+                if ok and calls: break          # no call: ENTER was the key that got lost
                 print("   %s %s: typed wrong (attempt %d): %r" % (name, mode, attempt, t.split("\n", 1)[-1] if mode == "Classic" else buf and buf.hex()), flush=True)
             if mode == "Classic": ref = buf
             used, left = sp - low, low - STACKBOT
@@ -229,4 +265,5 @@ def main():
     sys.exit(1 if any(r[4] for r in rows) else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

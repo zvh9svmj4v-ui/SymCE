@@ -18,10 +18,12 @@ CASES = (
     ("SYNTAX", "alpha down 1 xton ^ 2 - 4 )", 0xAB, b"Check the arguments:\0SOLVE(eq,var)\0SOLVE({eq,..},{var,..})\0"),
     ("ARGUMENT", e2e.spell("POLYGCD") + " xton )", 0xAB, b"An argument is wrong:\0POLYGCD(p,q)\0POLYGCD(4X+4,6X+6)\0"),
     ("NO SOLUTION", "alpha down 1 xton ^ 2 + 1 2nd math 1 0 , xton )", 0x2B, b"No real solution.\0For complex ones use\0CSOLVE(.\0"),
-    ("SYMCE LIMIT", "1 / 3 sto xton enter . " + SOLVE, 0x2B, b"SymCE can't do this one\0exactly.\0SOLVE(eq,var)\0SOLVE({eq,..},{var,..})\0"),
+    ("SYMCE LIMIT", "1 / 3 sto xton enter . " + SOLVE, 0x2B, b"SymCE can't do this one\0exactly. For a decimal:\0NSOLVE(eq,var).\0"),
+    ("SYMCE LIMIT", e2e.spell("NSOLVE") + " xton ^2 + 1 , xton )", 0x2B, b"No solution found near\0the guess. Try another:\0NSOLVE(eq,var,guess).\0"),
+    ("SYMCE LIMIT", e2e.spell("INTEGRAL") + " xton ^ xton right , xton )", 0x2B, b"SymCE can't do this one\0exactly.\0INTEGRAL("),
     ("MODE", "mode down down right enter clear . alpha down 7 3 sin xton ) )", 0x2B, b"This needs RADIAN mode.\0Press MODE and pick\0RADIAN.\0"),
     ("DOMAIN", e2e.spell("SUM") + " 1 / xton , xton , 0 , 3 )", 0x2B, b"Not defined for these\0values:\0SUM(expr,V,lo,hi)\0SUM(X^2,X,1,3)\0"),
-    ("TOO WIDE", e2e.spell("EXPAND") + " ( xton + 1 ) ^ 7 )", 0x2B, b"The answer is too wide.\0Try MathPrint (MODE).\0"),
+    ("TOO WIDE", e2e.spell("NROOTS") + " xton ^ 7 - 2 )", 0x2B, b"The answer is too wide\0for the screen.\0"),
 )
 FONT_OFF = "apps " + "down " * 16 + "enter . . 3 . clear . "
 fails = 0

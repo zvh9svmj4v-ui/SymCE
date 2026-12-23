@@ -51,8 +51,8 @@ for label, keys, block in (("cas off: TI's block", "1 . clear . ", True),
 px, _ = vram.grab(vram.SYMCE + "C alpha down 1 xton - 4 ) enter . . 2 . . w300", 36, 56, files=vram.FILES, launch=e2e.LAUNCH, lead=False)
 ink = {(x, y) for (x, y), v in px.items() if x < 200 and vram.dark(v)}
 full = [x for x in range(200) if sum((x, y) in ink for y in range(36, 56)) >= 14]
-# the stem of the l of solve(, 2 px, and the cursor; a block would be a run of ten columns
-good = len(full) == 4 and full[3] - full[2] == 1 and full[2] > 100
+# the stems of the l of solve( and of the 4, 2 px each, and the cursor on the ")"; a block would be a run of ten columns
+good = full[-2:] == [110, 111] and all(c - a > 2 for a, c in zip(full, full[2:]))
 print("%-4s after 2:Goto: the cursor is a 2 px bar at once (full-height columns %s)" % ("ok" if good else "FAIL", full))
 if not good:
     FAILS.append("goto")

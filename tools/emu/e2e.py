@@ -600,13 +600,13 @@ def menu():
 
     # CLEAR, ALPHA, 2nd+QUIT and ALPHA+DOWN again all close it with nothing
     # typed (ALPHA+DOWN again: ALPHA closes, DOWN reaches the OS, which ignores
-    # it on a one-line entry); UP wraps to Graph Ans, UP again to steps(, once more to A:Matrix, RIGHT opens it, DOWN and
+    # it on a one-line entry); UP wraps to Formulas, then Graph Ans, steps( and A:Matrix, RIGHT opens it, DOWN and
     # ENTER pick its MINV(; the history above stays.
     got = [t for t, _ in run("2 + 3 enter . 7 alpha down clear 8 alpha down alpha 9 "
-                             "alpha down 2nd mode 4 alpha down alpha down 5 alpha down up up up right down enter")[1:]]
+                             "alpha down 2nd mode 4 alpha down alpha down 5 alpha down up up up up up right down enter")[1:]]
     got = [t.rstrip(b"\xe4") for t in got]            # the insert bar, if the read caught it lit
     ok &= report("close", got == [b"2+3", b"5", b"78945MINV("],
-                 "CLEAR, ALPHA, QUIT, ALPHA+DOWN close; UP UP UP RIGHT DOWN ENTER", got)
+                 "CLEAR, ALPHA, QUIT, ALPHA+DOWN close; UP UP UP UP UP RIGHT DOWN ENTER", got)
 
     # Submenus: 5 is Polynomial Tools, whose 8 is Degree; LEFT from one, or
     # CLEAR, is back at Algebra (on the submenu's item: ENTER reopens it).

@@ -8,7 +8,7 @@ COMPRESSED = NO
 ARCHIVED = NO
 HAS_PRINTF = NO
 CFLAGS = -Wall -Wextra -Oz
-# engine_device.py sets ENGINE_S: the app's engine.s, or one built with -DNODESOLVE
+# engine_device.py sets ENGINE_S: engine.c compiled with one split's -D flags
 EXTRA_ASMSOURCES = $(ENGINE_S)
 
 include $(shell cedev-config --makefile)

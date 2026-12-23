@@ -75,6 +75,8 @@
 #define PSHADOW1 ((volatile uint8_t *)0xD031F6)         /* pixelShadow: glyph bits of VPutS, 40 bytes a row */
 #define PSHADOW2 ((volatile uint8_t *)0xD07396)
 
+#define NOINLINE __attribute__((noinline))
+
 #define BLACK    0x0000
 #define WHITE    0xFFFF
 #define GREY     0xE71C          /* the OS's popup grey, e0e0e0 (measured) */
@@ -107,17 +109,18 @@ static void os_key2(uint8_t k, uint8_t ext)
 
 /* The menus, packed: each is its title, then each item's label and what it
    types, NUL-terminated, then an empty label. What an item types: "" is its
-   label (solve( types the lowercase tokens s o l v e and a bracket; "\1".."\10" opens that menu
-   instead; one byte from 0x80 is an OS key, which the OS types, a MathPrint
+   label (solve( types the lowercase tokens s o l v e and a bracket; "\1".."\17" opens that menu
+   instead; "~" is a Formulas topic, which opens the formulas F has under its label; one byte from 0x80 is an OS key, which the OS types, a MathPrint
    template included: nDeriv( 0xC7, fnInt( 0xC8, fMin( 0xF1, fMax( 0xF2
-   (MATH's own items, 0x87028). \5 in a label is the OS's > glyph (Lconvert,
+   (MATH's own items, 0x87028). 0xFC and a byte is a two-byte key, typed with
+   keyExtend = the byte (kGCD, kLCM). \5 in a label is the OS's > glyph (Lconvert,
    as in >Frac). Labels fit 25 columns with "n:" and a >: the Nspire's
    "Implicit Differentiation" and "Numerical Calculations" do not. */
 static const char M[] =
     "Algebra\0"
         "solve(\0\0" "factor(\0\0" "expand(\0\0" "deriv(\0\0"
         "Polynomial Tools\0\1\0" "comDenom(\0\0" "Convert Expression\0\2\0"
-        "Trigonometry\0\3\0" "Complex\0\4\0" "Extract\0\5\0" "Matrix\0\15\0" "steps(\0\0" "Graph Ans\0\x7f\0" "\0"
+        "Trigonometry\0\3\0" "Complex\0\4\0" "Extract\0\5\0" "Matrix\0\15\0" "Number\0\17\0" "steps(\0\0" "Graph Ans\0\x7f\0" "Formulas\0\16\0" "\0"
     "Polynomial Tools\0"
         "Find Roots of Poly\0NROOTS(\0" "Real Roots of Poly\0POLYROOTS(\0"
         "Complex Roots of Poly\0CPOLYROOTS(\0" "Remainder of Poly\0POLYREMAINDER(\0"
@@ -142,7 +145,7 @@ static const char M[] =
     "Numeric Calculations\0"
         "Numerical Derivative\0\xC7\0" "Central Diff Quotient\0CENTRALDIFF(\0"
         "Numerical Integral\0\xC8\0" "Numerical Function Min\0\xF1\0"
-        "Numerical Function Max\0\xF2\0" "\0"
+        "Numerical Function Max\0\xF2\0" "Numerical Solve\0NSOLVE(\0" "\0"
     "Geometry\0"
         "Distance\0DISTANCE(\0" "Midpoint\0MIDPOINT(\0" "Slope\0SLOPE(\0"
         "Line Through 2 Points\0LINE(\0" "Line: Point, Slope\0LINE(\0" "Parallel Line\0PARALLEL(\0"
@@ -161,7 +164,17 @@ static const char M[] =
     "Matrix\0"
         "Determinant\0MDET(\0" "Inverse\0MINV(\0" "Row Reduced Echelon\0MRREF(\0"
         "Transpose\0MTRANS(\0" "Dot Product\0DOTP(\0" "Cross Product\0CROSSP(\0"
-        "Norm\0NORM(\0";
+        "Norm\0NORM(\0" "\0"
+    "Formulas\0"
+        "Algebra Rules\0\x7e\0" "Exponents and Logs\0\x7e\0" "Trig Identities\0\x7e\0"
+        "Unit Circle\0\x7e\0" "Triangles\0\x7e\0" "Areas and Volumes\0\x7e\0"
+        "Lines and Conics\0\x7e\0" "Derivatives\0\x7e\0" "Integrals\0\x7e\0"
+        "Sequences and Series\0\x7e\0" "Probability\0\x7e\0" "Statistics\0\x7e\0"
+        "Finance\0\x7e\0" "Physics\0\x7e\0" "Chemistry\0\x7e\0" "\0"
+    "Number\0"
+        "gcd(\0\xFC\x33\0" "lcm(\0\xFC\x32\0" "Prime Test\0ISPRIME(\0" "Next Prime\0NEXTPRIME(\0"
+        "Divisors\0DIVISORS(\0" "Power Mod\0POWMOD(\0"
+        "All Digits\0EXACT(\0";
 
 static const char *next(const char *s)          /* past this string's NUL */
 {
@@ -208,6 +221,16 @@ static const char H[] =
         "SOLVE({X+Y=3,X=2Y},{X,Y})\n-> X=2 and Y=1\0"
     "FACTOR(\0" "FACTOR(expr)\0" "Factors a polynomial or an\ninteger.\0"
         "FACTOR(X^2-4)\n-> (X-2)(X+2)\0"
+    "ISPRIME(\0" "ISPRIME(n)\0" "1 when the whole number n\nis prime, else 0. n below\n10^14.\0"
+        "ISPRIME(2^31-1)\n-> 1\0"
+    "NEXTPRIME(\0" "NEXTPRIME(n)\0" "The smallest prime larger\nthan n.\0"
+        "NEXTPRIME(100)\n-> 101\0"
+    "DIVISORS(\0" "DIVISORS(n)\0" "Every positive divisor of\nn, as a list.\0"
+        "DIVISORS(12)\n-> {1,2,3,4,6,12}\0"
+    "POWMOD(\0" "POWMOD(a,b,m)\0" "The remainder of a^b\ndivided by m, b 0 or more.\0"
+        "POWMOD(2,100,97)\n-> 16\0"
+    "EXACT(\0" "EXACT(expr)\0" "Every digit of a whole\nnumber: + - * / ^ !, at\nmost 64 digits.\0"
+        "EXACT(2^100)\n-> 1267650600228229401496\n703205376\0"
     "EXPAND(\0" "EXPAND(expr)\0" "Multiplies out products\nand powers.\0"
         "EXPAND((X+1)^3)\n-> X^3+3X^2+3X+1\0"
     "DERIV(\0" "DERIV(expr\xC1,V\xC1,n]])\0" "Derivative of expr in V\n(default X), n times.\0"
@@ -216,6 +239,8 @@ static const char H[] =
         "STEPS(SOLVE(2X+3=7,X))\n-> 2 steps, X=2\0"
     "COMDENOM(\0" "COMDENOM(expr)\0" "Puts a sum of fractions\nover one denominator.\0"
         "COMDENOM(1/(X+1)+1/(X-1))\n-> 2X/(X^2-1)\0"
+    "NSOLVE(\0" "NSOLVE(eq,V\xC1,guess])\0" "One decimal solution\nnear guess, or near 0.\0"
+        "NSOLVE(X\xB2=2,X,1)\n-> X=1.414213562\0"
     "NROOTS(\0" "NROOTS(poly\xC1,V])\0" "Decimal roots of a\npolynomial, complex too.\0"
         "NROOTS(X^2-4)\n-> {-2,2}\0"
     "POLYROOTS(\0" "POLYROOTS(poly\xC1,V])\0" "Exact real roots of a\npolynomial, as a list.\0"
@@ -343,7 +368,7 @@ static const char H[] =
         "DILATE((2,3),1/2,(1,1))\n-> (3/2,2)\0"
     "MDET(\0" "MDET(matrix)\0" "Determinant of a square\nmatrix, up to 4x4. Type\n[ ] with 2nd x and 2nd -.\0"
         "MDET([[A,1][2,A]])\n-> A^2-2\0"
-    "MINV(\0" "MINV(matrix)\0" "Inverse of a square matrix,\nup to 4x4.\0"
+    "MINV(\0" "MINV(matrix)\0" "Inverse of a square\nmatrix, up to 4x4.\0"
         "MINV([[1,2][3,4]])\n-> [[-2,1][3/2,-1/2]]\0"
     "MRREF(\0" "MRREF(matrix)\0" "Row reduced echelon form,\nup to 20 entries.\0"
         "MRREF([[1,2,3][4,5,6]])\n-> [[1,0,-1][0,1,2]]\0"
@@ -355,6 +380,298 @@ static const char H[] =
         "CROSSP([1,0,0],[0,1,0])\n-> [0,0,1]\0"
     "NORM(\0" "NORM(vec)\0" "Length of a vector:\nthe root of its squares.\0"
         "NORM([3,4])\n-> 5\0";
+
+/* The formulas + shows for a command, or for a submenu by its title: the name, then label\nformula\n for each,
+   then NUL. No text at all: the next entry's. A formula is drawn in 2D by s_mx (f_tok makes its tokens): ^ raises,
+   a / stacks what is left of it in the term over the next number, letter or (bracket), $ opens a root and | an
+   absolute value (both closed by a bracket), ~ is plus or minus, * a dot, # pi, @ theta. Glyphs in octal: \010
+   integral, \306 sigma, \200..\203 subscripts, \327 i, \034 arrow, \011 cross, \031 >=,
+   \276 Delta, \302 lambda, \303 mu, \307 sigma, \313 x bar. tools/help_check.py reads this table. */
+static const char F[] =
+    "POLYNOMIAL TOOLS\0\0" "NROOTS(\0\0" "CPOLYROOTS(\0\0" "POLYROOTS(\0"
+        "aX^2+bX+c=0:\nX=(-b~$b^2-4ac))/(2a)\n" "Sum, product:\nX\201+X\202=-b/a, X\201X\202=c/a\n"
+        "Discriminant:\nD=b^2-4ac\n" "p(a)=0:\np(X)=(X-a)q(X)\n\0"
+    "SOLVE(\0"
+        "aX^2+bX+c=0:\nX=(-b~$b^2-4ac))/(2a)\n" "|X| = a:\nX=~a\n" "b^X = a:\nX=ln(a)/(ln(b))\n" "ln(X) = a:\nX=e^a\n"
+        "sin(X) = a:\nX=sin^-1(a)+2#N\n" "or\nX=#-sin^-1(a)+2#N\n" "cos(X) = a:\nX=~cos^-1(a)+2#N\n"
+        "tan(X) = a:\nX=tan^-1(a)+#N\n\0"
+    "FACTOR(\0"
+        "\na^2-b^2=(a-b)(a+b)\n" "\na^2+2ab+b^2=(a+b)^2\n" "\na^2-2ab+b^2=(a-b)^2\n"
+        "\na^3-b^3=(a-b)(a^2+ab+b^2)\n" "\na^3+b^3=(a+b)(a^2-ab+b^2)\n\0"
+    "EXPAND(\0"
+        "\n(a+b)^2=a^2+2ab+b^2\n" "\n(a-b)^2=a^2-2ab+b^2\n" "\n(a+b)(a-b)=a^2-b^2\n"
+        "\n(a+b)^3=a^3+3a^2b+3ab^2+b^3\n" "\na^m*a^n=a^(m+n)\n" "\n(a^m)^n=a^(mn)\n\0"
+    "DERIVAT(\0\0" "DERIV(\0"
+        "Power:\n(X^n)'=nX^(n-1)\n" "Product:\n(fg)'=f'g+fg'\n" "Quotient:\n(f/g)'=(f'g-fg')/(g^2)\n"
+        "Chain:\n(f(u))'=f'(u)*u'\n" "\n(e^X)'=e^X\n" "\n(a^X)'=a^X*ln(a)\n" "\n(ln(X))'=1/X\n"
+        "\n(sin(X))'=cos(X)\n" "\n(cos(X))'=-sin(X)\n" "\n(tan(X))'=1/(cos^2(X))\n"
+        "\n(sin^-1(X))'=1/($1-X^2))\n" "\n(cos^-1(X))'=-1/($1-X^2))\n" "\n(tan^-1(X))'=1/(1+X^2)\n"
+        "Limit, h to 0:\nf'(X)=(f(X+h)-f(X))/h\n\0"
+    "COMDENOM(\0" "\na/b+c/d=(ad+bc)/(bd)\n\0"
+    "POLYREMAINDER(\0\0" "POLYQUOTIENT(\0"
+        "Remainder r:\np/d=q+r/d\n" "Divide by X-a:\nr=p(a)\n\0"
+    "POLYGCD(\0" "r = remainder of a/b:\ngcd(a,b)=gcd(b,r)\n" "\nab=gcd(a,b)*lcm(a,b)\n\0"
+    "POLYCOEFFS(\0" "aX^2+bX+c, roots:\nX\201+X\202=-b/a, X\201X\202=c/a\n\0"
+    "POLYDEGREE(\0" "\ndeg(pq)=deg(p)+deg(q)\n\0"
+    "PARTFRAC(\0"
+        "\n1/((X-a)(X-b))=A/(X-a)+B/(X-b)\n" "\nA=1/(a-b), B=1/(b-a)\n" "\nN/((X-a)^2)=A/(X-a)+B/((X-a)^2)\n\0"
+    "CONVERT EXPRESSION\0\0" "TOLOGBASE(\0\0" "TOLN(\0"
+        "Log base b:\nln(X)/(ln(b))\n" "\nln(ab)=ln(a)+ln(b)\n" "\nln(a/b)=ln(a)-ln(b)\n" "\nln(a^n)=n*ln(a)\n\0"
+    "TOEXP(\0"
+        "\ne^(\327X)=cos(X)+\327sin(X)\n" "\ncos(X)=(e^(\327X)+e^(-\327X))/2\n" "\nsin(X)=(e^(\327X)-e^(-\327X))/(2\327)\n\0"
+    "TOCOS(\0\0" "TOSIN(\0" "\nsin^2(X)+cos^2(X)=1\n\0"
+    "TEXPAND(\0"
+        "\nsin(2X)=2sin(X)cos(X)\n" "\ncos(2X)=1-2sin^2(X)\n" "\ntan(2X)=2tan(X)/(1-tan^2(X))\n"
+        "\nsin(A~B)=sin(A)cos(B)~cos(A)sin(B)\n" "\ncos(A+B)=cos(A)cos(B)-sin(A)sin(B)\n"
+        "\ncos(A-B)=cos(A)cos(B)+sin(A)sin(B)\n\0"
+    "TCOLLECT(\0"
+        "\nsin^2(X)=(1-cos(2X))/2\n" "\ncos^2(X)=(1+cos(2X))/2\n" "\nsin(A)cos(B)=(sin(A+B)+sin(A-B))/2\n"
+        "\ncos(A)cos(B)=(cos(A-B)+cos(A+B))/2\n" "\nsin(A)sin(B)=(cos(A-B)-cos(A+B))/2\n\0"
+    "TRIGONOMETRY\0"
+        "\nsin^2(X)+cos^2(X)=1\n" "\ntan(X)=sin(X)/(cos(X))\n" "\n1+tan^2(X)=1/(cos^2(X))\n"
+        "\nsin(2X)=2sin(X)cos(X)\n" "\ncos(2X)=cos^2(X)-sin^2(X)\n"
+        "Sines:\na/(sin(A))=b/(sin(B))=c/(sin(C))\n" "Cosines:\nc^2=a^2+b^2-2ab*cos(C)\n"
+        "sin 0 30 45 60 90:\n0, 1/2, $2)/2, $3)/2, 1\n" "cos 0 30 45 60 90:\n1, $3)/2, $2)/2, 1/2, 0\n\0"
+    "COMPLEX\0\0" "CZEROS(\0\0" "CSOLVE(\0"
+        "\n$-a)=\327$a)\n" "4ac > b^2:\nX=-b/(2a)~$4ac-b^2)/(2a)\327\n" "\n|a+b\327)=$a^2+b^2)\n"
+        "\n(a+b\327)(a-b\327)=a^2+b^2\n" "Euler:\ne^(\327@)=cos(@)+\327sin(@)\n\0"
+    "CFACTOR(\0" "\na^2+b^2=(a-b\327)(a+b\327)\n\0"
+    "INTEGRAL(\0"
+        "n not -1:\n\010X^ndX=X^(n+1)/(n+1)+C\n" "\n\010X^-1dX=ln(|X))+C\n" "\n\010e^XdX=e^X+C\n"
+        "From a to b:\n\010f(X)dX=F(b)-F(a)\n" "By parts:\n\010u*dv=uv-\010v*du\n"
+        "\n\010sin(X)dX=-cos(X)+C\n" "\n\010cos(X)dX=sin(X)+C\n" "\n\010tan(X)dX=-ln(|cos(X)))+C\n"
+        "\n\010ln(X)dX=Xln(X)-X+C\n" "\n\010(a^2+X^2)^-1dX=1/atan^-1(X/a)+C\n\0"
+    "LIMIT(\0"
+        "0/0, L'Hopital:\nlim (f/g)=lim (f'/(g'))\n" "X to 0:\nlim (sin(X)/X)=1\n" "X to 0:\nlim ((1-cos(X))/X)=0\n"
+        "X to infinity:\nlim (1+a/X)^X=e^a\n\0"
+    "SUM(\0"
+        "k=1 to n:\n\306k=(n(n+1))/2\n" "k=1 to n:\n\306k^2=(n(n+1)(2n+1))/6\n" "k=1 to n:\n\306k^3=(n^2(n+1)^2)/4\n"
+        "k=0 to n-1:\n\306ar^k=a(1-r^n)/(1-r)\n" "|r|<1, no end:\n\306ar^k=a/(1-r)\n\0"
+    "PRODUCT(\0" "\n1*2*3*...*n=n!\n" "Arrangements:\nnPr=n!/((n-r)!)\n" "Choices:\nnCr=n!/(r!(n-r)!)\n\0"
+    "\xF1\0\0" "\xF2\0\0" "FMIN(\0\0" "FMAX(\0"
+        "Flat point:\nf'(X)=0\n" "Lowest:\nf''(X)>0\n" "Highest:\nf''(X)<0\n" "aX^2+bX+c:\nX=-b/(2a)\n\0"
+    "TANGENTLINE(\0" "\nY=f(a)+f'(a)(X-a)\n\0"
+    "NORMALLINE(\0" "\nY=f(a)-(X-a)/(f'(a))\n\0"
+    "ARCLEN(\0" "From a to b:\nL=\010$1+f'(X)^2)dX\n\0"
+    "IMPDIF(\0" "F(X,Y)=0, partials:\ndY/(dX)=-Fx/(Fy)\n\0"
+    "SERIES\0\0" "SERIES(\0\0" "DOMINANTTERM(\0\0" "TAYLOR(\0"
+        "\nf(X)=\306(f^((n))(a)/(n!)(X-a)^n)\n" "\ne^X=1+X+X^2/(2!)+X^3/(3!)+...\n"
+        "\nsin(X)=X-X^3/(3!)+X^5/(5!)-...\n" "\ncos(X)=1-X^2/(2!)+X^4/(4!)-...\n"
+        "|X|<1:\n1/(1-X)=1+X+X^2+...\n" "|X|<1:\nln(1+X)=X-X^2/2+X^3/3-...\n" "\ntan^-1(X)=X-X^3/3+X^5/5-...\n\0"
+    "DESOLVE(\0"
+        "Y'=kY:\nY=Ce^(kX)\n" "Y'+PY=Q:\nY=1/u\010uQdX\n" "with\nu=e^(\010PdX)\n"
+        "aY''+bY'+cY=0:\nar^2+br+c=0\n" "Two roots:\nY=Ce^(r\201X)+De^(r\202X)\n" "Double root:\nY=(C+DX)e^(rX)\n"
+        "Roots a+bi, a-bi:\nY=e^(aX)(Ccos(bX)+Dsin(bX))\n\0"
+    "\xC7\0\0" "CENTRALDIFF(\0" "Slope near X:\n(f(X+h)-f(X-h))/(2h)\n\0"
+    "NUMERIC CALCULATIONS\0\0" "\xC8\0"
+        "Width of a step:\nh=(b-a)/n\n" "Trapezoids:\nh/2(Y\200+2Y\201+...+Yn)\n"
+        "Simpson, n even:\nh/3(Y\200+4Y\201+2Y\202+...+Yn)\n" "Slope near X:\n(f(X+h)-f(X-h))/(2h)\n\0"
+    "DISTANCE(\0"
+        "\nd=$(X\202-X\201)^2+(Y\202-Y\201)^2)\n" "To AX+BY+C=0:\nd=|AX\201+BY\201+C)/($A^2+B^2))\n\0"
+    "MIDPOINT(\0" "\nM=((X\201+X\202)/2,(Y\201+Y\202)/2)\n\0"
+    "SLOPE(\0" "\nm=(Y\202-Y\201)/(X\202-X\201)\n\0"
+    "LINE(\0" "\nY=mX+b\n" "\nY-Y\201=m(X-X\201)\n" "\nm=(Y\202-Y\201)/(X\202-X\201)\n\0"
+    "PARALLEL(\0" "\nY-Y\201=m(X-X\201)\n" "Same slope:\nm\202=m\201\n\0"
+    "PERPENDICULAR(\0" "\nY-Y\201=m(X-X\201)\n" "\nm\202=-1/(m\201)\n\0"
+    "PERPBISECTOR(\0" "Slope:\nm=-(X\202-X\201)/(Y\202-Y\201)\n" "Through:\n((X\201+X\202)/2,(Y\201+Y\202)/2)\n\0"
+    "INTERSECT(\0" "aX+bY=e, cX+dY=f:\nX=(de-bf)/(ad-bc)\n" "\nY=(af-ce)/(ad-bc)\n\0"
+    "PARTITION(\0" "\nX=(nX\201+mX\202)/(m+n)\n" "\nY=(nY\201+mY\202)/(m+n)\n\0"
+    "TRIANGLE\0"
+        "\nA=1/2bh\n" "\nA=1/2ab*sin(C)\n" "Heron:\nA=$s(s-a)(s-b)(s-c))\n" "with\ns=(a+b+c)/2\n" "Right:\na^2+b^2=c^2\n"
+        "Sines:\na/(sin(A))=b/(sin(B))=c/(sin(C))\n" "Cosines:\nc^2=a^2+b^2-2ab*cos(C)\n" "Angles:\nA+B+C=180\n\0"
+    "AREA(\0"
+        "Triangle:\nA=1/2bh\n" "Corners:\nA=1/2|X\201Y\202-X\202Y\201+...)\n" "Heron:\nA=$s(s-a)(s-b)(s-c))\n" "with\ns=(a+b+c)/2\n"
+        "Trapezoid:\nA=1/2(a+b)h\n\0"
+    "PERIMETER(\0" "Add the sides:\nP=a+b+c+...\n\0"
+    "CENTROID(\0" "\nX=(X\201+X\202+X\203)/3\n" "\nY=(Y\201+Y\202+Y\203)/3\n\0"
+    "CIRCUMCENTER(\0" "Radius, area A:\nR=abc/(4A)\n" "\na/(sin(A))=2R\n\0"
+    "ORTHOCENTER(\0" "Altitude to side m:\nslope=-1/m\n\0"
+    "INCENTER(\0" "Sides a, b, c:\nX=(aX\201+bX\202+cX\203)/(a+b+c)\n" "Radius, area A:\nr=2A/(a+b+c)\n\0"
+    "HYPOT(\0\0" "LEG(\0"
+        "\nc=$a^2+b^2)\n" "\na=$c^2-b^2)\n" "45-45-90:\na, a, a$2)\n" "30-60-90:\na, a$3), 2a\n\0"
+    "CIRCLE\0\0" "CIRCLE(\0"
+        "Center (h,k):\n(X-h)^2+(Y-k)^2=r^2\n" "\nX^2+Y^2+DX+EY+F=0\n" "Its center:\n(-D/2,-E/2)\n" "Its radius:\nr=$D^2+E^2-4F)/2\n"
+        "\nA=#r^2, C=2#r\n" "Arc, radians:\ns=r@\n" "Sector:\nA=1/2r^2@\n\0"
+    "TRANSFORMATIONS\0\0" "REFLECT(\0"
+        "X axis:\n(X,Y)\034(X,-Y)\n" "Y axis:\n(X,Y)\034(-X,Y)\n" "Y=X:\n(X,Y)\034(Y,X)\n" "Y=-X:\n(X,Y)\034(-Y,-X)\n"
+        "Turn 90:\n(X,Y)\034(-Y,X)\n" "Turn 180:\n(X,Y)\034(-X,-Y)\n" "Scale by k:\n(X,Y)\034(kX,kY)\n\0"
+    "ROTATE(\0"
+        "90:\n(X,Y)\034(-Y,X)\n" "180:\n(X,Y)\034(-X,-Y)\n" "270:\n(X,Y)\034(Y,-X)\n"
+        "Any angle:\nX'=Xcos(@)-Ysin(@)\n" "\nY'=Xsin(@)+Ycos(@)\n\0"
+    "DILATE(\0" "From (0,0):\n(X,Y)\034(kX,kY)\n" "From (a,b):\nX'=a+k(X-a)\n" "\nY'=b+k(Y-b)\n\0"
+    "MATRIX\0\0" "MINV(\0"
+        "\n[[a,b][c,d]]^-1=1/(ad-bc)[[d,-b][-c,a]]\n" "\ndet[[a,b][c,d]]=ad-bc\n" "AX=B:\nX=A^-1B\n\0"
+    "MDET(\0"
+        "\ndet[[a,b][c,d]]=ad-bc\n" "3x3, rows abc def ghi:\na(ei-fh)-b(di-fg)+c(dh-eg)\n" "\ndet(AB)=det(A)*det(B)\n\0"
+    "MTRANS(\0" "\n[[a,b][c,d]]^T=[[a,c][b,d]]\n" "\n(AB)^T=B^TA^T\n\0"
+    "DOTP(\0" "\nu*v=u\201v\201+u\202v\202+...\n" "\nu*v=|u)|v)cos(@)\n" "Perpendicular:\nu*v=0\n\0"
+    "CROSSP(\0"
+        "First:\nu\202v\203-u\203v\202\n" "Second:\nu\203v\201-u\201v\203\n" "Third:\nu\201v\202-u\202v\201\n"
+        "\n|u\011v)=|u)|v)sin(@)\n\0"
+    "DIVISORS(\0" "For n = p^a*q^b:\n(a+1)(b+1)\n\0"
+    "POWMOD(\0" "Fermat, p prime, a not 0 mod p:\na^(p-1)\n\0"
+    "NORM(\0" "\n|v)=$v\201^2+v\202^2+...)\n\0"
+    /* the Formulas menu's topics */
+    "ALGEBRA RULES\0"
+        "\na(b+c)=ab+ac\n" "FOIL:\n(a+b)(c+d)=ac+ad+bc+bd\n" "\n(a+b)^2=a^2+2ab+b^2\n" "\n(a-b)^2=a^2-2ab+b^2\n"
+        "\na^2-b^2=(a-b)(a+b)\n" "\n(a+b)^3=a^3+3a^2b+3ab^2+b^3\n" "\n(a-b)^3=a^3-3a^2b+3ab^2-b^3\n"
+        "\na^3+b^3=(a+b)(a^2-ab+b^2)\n" "\na^3-b^3=(a-b)(a^2+ab+b^2)\n" "aX^2+bX+c=0:\nX=(-b~$b^2-4ac))/(2a)\n"
+        "Vertex of aX^2+bX+c:\nX=-b/(2a)\n" "Complete the square:\naX^2+bX+c=a(X+b/(2a))^2+c-b^2/(4a)\n"
+        "a>0 and |X|<a:\n-a<X<a\n" "a>0 and |X|>a:\nX<-a or X>a\n"
+        "\0"
+    "EXPONENTS AND LOGS\0"
+        "\na^m*a^n=a^(m+n)\n" "\na^m/(a^n)=a^(m-n)\n" "\n(a^m)^n=a^(mn)\n" "\n(ab)^n=a^nb^n\n"
+        "\n(a/b)^n=a^n/(b^n)\n" "a not 0:\na^0=1\n" "\na^-n=1/(a^n)\n" "Square root, a>0:\na^(1/2)=$a)\n"
+        "nth root, a>0:\n(a^(1/n))^n=a\n" "a>0:\na^(m/n)=(a^(1/n))^m\n" "\nln(ab)=ln(a)+ln(b)\n"
+        "\nln(a/b)=ln(a)-ln(b)\n" "\nln(a^n)=n*ln(a)\n" "Change of base, base b of X:\nln(X)/(ln(b))\n"
+        "\nln(e^X)=X\n" "X>0:\ne^(ln(X))=X\n" "\nlog(10^X)=X\n" "X>0:\n10^(log(X))=X\n"
+        "Growth, rate r each period:\nA=P(1+r)^t\n" "Continuous growth:\nA=Pe^(rt)\n"
+        "\0"
+    "TRIG IDENTITIES\0"
+        "\nsin^2(X)+cos^2(X)=1\n" "\n1+tan^2(X)=1/(cos^2(X))\n" "\n1+1/(tan^2(X))=1/(sin^2(X))\n"
+        "\ncsc(X)=1/(sin(X))\n" "\nsec(X)=1/(cos(X))\n" "\ncot(X)=1/(tan(X))\n" "\ntan(X)=sin(X)/(cos(X))\n"
+        "\ncot(X)=cos(X)/(sin(X))\n" "\nsin(A~B)=sin(A)cos(B)~cos(A)sin(B)\n"
+        "\ncos(A+B)=cos(A)cos(B)-sin(A)sin(B)\n" "\ncos(A-B)=cos(A)cos(B)+sin(A)sin(B)\n"
+        "\ntan(A+B)=(tan(A)+tan(B))/(1-tan(A)tan(B))\n" "\ntan(A-B)=(tan(A)-tan(B))/(1+tan(A)tan(B))\n"
+        "\nsin(2X)=2sin(X)cos(X)\n" "\ncos(2X)=cos^2(X)-sin^2(X)\n" "\ncos(2X)=2cos^2(X)-1\n"
+        "\ncos(2X)=1-2sin^2(X)\n" "\ntan(2X)=2tan(X)/(1-tan^2(X))\n"
+        "Power reduction:\nsin^2(X)=(1-cos(2X))/2\n" "\ncos^2(X)=(1+cos(2X))/2\n"
+        "Half angle, sign by quadrant:\nsin(X/2)=~$(1-cos(X))/2)\n"
+        "Half angle, sign by quadrant:\ncos(X/2)=~$(1+cos(X))/2)\n" "\ntan(X/2)=(1-cos(X))/(sin(X))\n"
+        "\nsin(A)cos(B)=(sin(A+B)+sin(A-B))/2\n" "\ncos(A)sin(B)=(sin(A+B)-sin(A-B))/2\n"
+        "\ncos(A)cos(B)=(cos(A-B)+cos(A+B))/2\n" "\nsin(A)sin(B)=(cos(A-B)-cos(A+B))/2\n"
+        "\nsin(A)+sin(B)=2sin((A+B)/2)cos((A-B)/2)\n" "\nsin(A)-sin(B)=2cos((A+B)/2)sin((A-B)/2)\n"
+        "\ncos(A)+cos(B)=2cos((A+B)/2)cos((A-B)/2)\n" "\ncos(A)-cos(B)=-2sin((A+B)/2)sin((A-B)/2)\n"
+        "Odd:\nsin(-X)=-sin(X)\n" "Even:\ncos(-X)=cos(X)\n" "Odd:\ntan(-X)=-tan(X)\n"
+        "Cofunctions:\nsin(#/2-X)=cos(X)\n" "\ncos(#/2-X)=sin(X)\n" "\ntan(#/2-X)=1/(tan(X))\n"
+        "\0"
+    "UNIT CIRCLE\0"
+        "Point at angle @:\n(cos(@), sin(@))\n" "\nradians=degrees*#/180\n" "\ndegrees=radians*180/#\n"
+        "0 degrees:\nsin(0)=0, cos(0)=1, tan(0)=0\n" "30 degrees:\nsin(#/6)=1/2, cos(#/6)=$3)/2\n"
+        "\ntan(#/6)=$3)/3\n" "45 degrees:\nsin(#/4)=cos(#/4)=$2)/2\n" "\ntan(#/4)=1\n"
+        "60 degrees:\nsin(#/3)=$3)/2, cos(#/3)=1/2\n" "\ntan(#/3)=$3)\n" "90 degrees:\nsin(#/2)=1, cos(#/2)=0\n"
+        "tan at 90 degrees:\nundefined\n" "Quadrant 1, 0 to 90:\nsin, cos, tan > 0\n"
+        "Quadrant 2, 90 to 180:\nsin>0; cos, tan<0\n" "Quadrant 3, 180 to 270:\ntan>0; sin, cos<0\n"
+        "Quadrant 4, 270 to 360:\ncos>0; sin, tan<0\n"
+        "\0"
+    "TRIANGLES\0"
+        "Law of sines:\na/(sin(A))=b/(sin(B))=c/(sin(C))\n" "Law of cosines:\nc^2=a^2+b^2-2ab*cos(C)\n"
+        "\ncos(C)=(a^2+b^2-c^2)/(2ab)\n" "C is the angle between a, b:\nArea=1/2ab*sin(C)\n"
+        "Heron, s is half perimeter:\ns=(a+b+c)/2\n" "\nArea=$s(s-a)(s-b)(s-c))\n"
+        "Right triangle, c longest:\na^2+b^2=c^2\n" "45-45-90 sides:\na, a, a$2)\n"
+        "30-60-90 sides:\na, a$3), 2a\n" "Angles, in degrees:\nA+B+C=180\n"
+        "\0"
+    "AREAS AND VOLUMES\0"
+        "Triangle, base b:\nA=1/2bh\n" "Trapezoid, bases a, b:\nA=1/2(a+b)h\n" "Circle:\nA=#r^2, C=2#r\n"
+        "Sector, @ in radians:\nA=1/2r^2@\n" "Arc, @ in radians:\ns=r@\n" "Ellipse, half axes a, b:\nA=#ab\n"
+        "Prism, base area B:\nV=Bh\n" "Prism surface, P perimeter:\nS=2B+Ph\n" "Cylinder:\nV=#r^2h\n"
+        "Cylinder surface:\nS=2#r^2+2#rh\n" "Cone:\nV=1/3#r^2h\n" "Cone slant height:\nl=$r^2+h^2)\n"
+        "Cone surface, l is slant:\nS=#r^2+#rl\n" "Pyramid, base area B:\nV=1/3Bh\n"
+        "Regular pyramid surface:\nS=B+1/2Pl\n" "Sphere:\nV=4/3#r^3\n" "Sphere surface:\nS=4#r^2\n"
+        "\0"
+    "LINES AND CONICS\0"
+        "Slope:\nm=(Y\202-Y\201)/(X\202-X\201)\n" "Slope, intercept b:\nY=mX+b\n"
+        "Point, slope:\nY-Y\201=m(X-X\201)\n" "Distance:\nd=$(X\202-X\201)^2+(Y\202-Y\201)^2)\n"
+        "Midpoint:\nM=((X\201+X\202)/2,(Y\201+Y\202)/2)\n" "To AX+BY+C=0:\nd=|AX\201+BY\201+C)/($A^2+B^2))\n"
+        "Parallel lines:\nm\202=m\201\n" "Perpendicular lines:\nm\202=-1/(m\201)\n"
+        "Circle, center (h,k):\n(X-h)^2+(Y-k)^2=r^2\n" "Parabola, vertex (h,k):\n(X-h)^2=4p(Y-k)\n"
+        "Its focus and directrix:\n(h,k+p), Y=k-p\n" "Ellipse, center (h,k):\n(X-h)^2/(a^2)+(Y-k)^2/(b^2)=1\n"
+        "Its foci, if a>b:\nc^2=a^2-b^2\n" "Hyperbola, opens left, right:\n(X-h)^2/(a^2)-(Y-k)^2/(b^2)=1\n"
+        "Its foci:\nc^2=a^2+b^2\n" "Its asymptotes:\nY-k=~b/a(X-h)\n" "Polar to X, Y:\nX=r*cos(@), Y=r*sin(@)\n"
+        "X, Y to polar:\nr^2=X^2+Y^2, tan(@)=Y/X\n" "Parametric slope:\ndY/(dX)=(dY/(dt))/(dX/(dt))\n"
+        "Polar slope, r'=dr/d@:\ndY/(dX)=(r'sin(@)+rcos(@))/(r'cos(@)-rsin(@))\n"
+        "\0"
+    "DERIVATIVES\0"
+        "Definition, h to 0:\nf'(X)=(f(X+h)-f(X))/h\n" "Sum, constant c:\n(cf+g)'=cf'+g'\n"
+        "Power:\n(X^n)'=nX^(n-1)\n" "Product:\n(fg)'=f'g+fg'\n" "Quotient:\n(f/g)'=(f'g-fg')/(g^2)\n"
+        "Chain:\n(f(u))'=f'(u)*u'\n" "\n(e^X)'=e^X\n" "\n(a^X)'=a^X*ln(a)\n" "\n(ln(X))'=1/X\n"
+        "\n(log(X))'=1/(X*ln(10))\n" "\n(sin(X))'=cos(X)\n" "\n(cos(X))'=-sin(X)\n" "\n(tan(X))'=1/(cos^2(X))\n"
+        "\n(cot(X))'=-1/(sin^2(X))\n" "\n(sec(X))'=sec(X)tan(X)\n" "\n(csc(X))'=-csc(X)cot(X)\n"
+        "\n(sin^-1(X))'=1/($1-X^2))\n" "\n(cos^-1(X))'=-1/($1-X^2))\n" "\n(tan^-1(X))'=1/(1+X^2)\n"
+        "L'Hopital, 0/0 or inf/inf:\nlim (f/g)=lim (f'/(g'))\n"
+        "Mean value, some c in (a,b):\nf'(c)=(f(b)-f(a))/(b-a)\n" "Near a, f(X) is about:\nf(a)+f'(a)(X-a)\n"
+        "Newton, from guess X\201:\nX\202=X\201-f(X\201)/(f'(X\201))\n"
+        "\0"
+    "INTEGRALS\0"
+        "n not -1:\n\010X^ndX=X^(n+1)/(n+1)+C\n" "\n\010X^-1dX=ln(|X))+C\n" "\n\010e^XdX=e^X+C\n"
+        "a>0, a not 1:\n\010a^XdX=a^X/(ln(a))+C\n" "\n\010sin(X)dX=-cos(X)+C\n" "\n\010cos(X)dX=sin(X)+C\n"
+        "\n\010tan(X)dX=-ln(|cos(X)))+C\n" "\n\010cot(X)dX=ln(|sin(X)))+C\n"
+        "\n\010sec(X)dX=ln(|sec(X)+tan(X)))+C\n" "\n\010csc(X)dX=-ln(|csc(X)+cot(X)))+C\n"
+        "\n\010ln(X)dX=Xln(X)-X+C\n" "a>0:\n\010(1/(X^2+a^2))dX=1/a*tan^-1(X/a)+C\n"
+        "a>0:\n\010(1/($a^2-X^2)))dX=sin^-1(X/a)+C\n" "By parts:\n\010u*dv=uv-\010v*du\n"
+        "Substitution, u=g(X):\n\010f(g(X))g'(X)dX=\010f(u)du\n" "From a to b, F'=f:\n\010f(X)dX=F(b)-F(a)\n"
+        "t from a to X:\n(\010f(t)dt)'=f(X)\n" "Average value on a to b:\n1/(b-a)\010f(X)dX\n"
+        "Area between, f on top:\n\010(f(X)-g(X))dX\n" "Disc, radius R(X):\nV=#\010R(X)^2dX\n"
+        "Washer, radii R and r:\nV=#\010(R^2-r^2)dX\n" "Shell, about the Y axis:\nV=2#\010Xf(X)dX\n"
+        "Arc length:\nL=\010$1+f'(X)^2)dX\n" "Width of a step:\nh=(b-a)/n\n"
+        "Trapezoid rule:\nh/2(Y\200+2Y\201+2Y\202+...+Yn)\n"
+        "Simpson, n even:\nh/3(Y\200+4Y\201+2Y\202+...+Yn)\n"
+        "\0"
+    "SEQUENCES AND SERIES\0"
+        "k=0 to n-1, r not 1:\n\306ar^k=a(1-r^n)/(1-r)\n" "|r|<1, k=0 to infinity:\n\306ar^k=a/(1-r)\n"
+        "p-series:\n\306n^-p converges if p>1\n" "Ratio test, n to infinity:\nL=lim |a(n+1)/(a(n)))\n"
+        "\nL<1 converges, L>1 diverges\n" "\nL=1: no conclusion\n"
+        "Taylor series about a:\nf(X)=\306(f^((n))(a)/(n!)(X-a)^n)\n" "\ne^X=1+X+X^2/(2!)+X^3/(3!)+...\n"
+        "\nsin(X)=X-X^3/(3!)+X^5/(5!)-...\n" "\ncos(X)=1-X^2/(2!)+X^4/(4!)-...\n"
+        "|X|<1:\n1/(1-X)=1+X+X^2+...\n" "|X|<1:\nln(1+X)=X-X^2/2+X^3/3-...\n"
+        "|X|<1:\ntan^-1(X)=X-X^3/3+X^5/5-...\n" "Alternating error at most:\n|first term left out)\n"
+        "Lagrange error at most:\nM|X-a)^(n+1)/((n+1)!)\n" "M, for all t from a to X:\nM\x19|f^((n+1))(t))\n"
+        "\0"
+    "PROBABILITY\0"
+        "Arrangements:\nnPr=n!/((n-r)!)\n" "Choices:\nnCr=n!/(r!(n-r)!)\n" "Complement:\nP(not A)=1-P(A)\n"
+        "Union:\nP(A or B)=P(A)+P(B)-P(A and B)\n" "Conditional:\nP(A given B)=P(A and B)/(P(B))\n"
+        "Independent:\nP(A and B)=P(A)P(B)\n" "Bayes:\nP(A given B)=P(B given A)P(A)/(P(B))\n"
+        "Binomial, k of n, chance p:\nP(X=k)=nCk*p^k(1-p)^(n-k)\n"
+        "Its mean and variance:\nmean=np, var=np(1-p)\n" "Geometric, first success on k:\nP(X=k)=(1-p)^(k-1)p\n"
+        "Its mean and variance:\nmean=1/p, var=(1-p)/(p^2)\n"
+        "Poisson, average \302:\nP(X=k)=e^-\302\302^k/(k!)\n" "Its mean and variance:\nmean=var=\302\n"
+        "Expected value:\nE(X)=\306x*P(x)\n" "Variance, \303=E(X):\nvar=\306(x-\303)^2P(x)\n"
+        "\nvar=E(X^2)-E(X)^2\n"
+        "\0"
+    "STATISTICS\0"
+        "Mean of n values:\n\313=\306x/n\n" "Sample standard deviation:\ns=$\306(x-\313)^2/(n-1))\n"
+        "z-score, mean \303, st dev \307:\nz=(x-\303)/\307\n"
+        "Normal pdf:\ny=e^(-(x-\303)^2/(2\307^2))/(\307$2#))\n" "Standard error of a mean:\nSE=\307/($n))\n"
+        "p is a sample proportion:\nSE=$p(1-p)/n)\n" "z* is the critical value:\n\313~z*\307/($n))\n"
+        "Interval for a proportion:\np~z*$p(1-p)/n)\n" "Test a mean \303:\nt=(\313-\303)/(s/($n)))\n"
+        "q sample, p claimed share:\nz=(q-p)/($p(1-p)/n))\n" "O observed, E expected:\nchi^2=\306((O-E)^2/E)\n"
+        "Line y=a+bx, r correlation:\nb=r*Sy/(Sx)\n" "mx, my are the means:\na=my-b*mx\n"
+        "Share of y the line explains:\nr^2=explained/(total)\n"
+        "\0"
+    "FINANCE\0"
+        "Simple interest:\nI=Prt\n" "\nA=P(1+rt)\n" "Compound, n times a year:\nA=P(1+r/n)^(nt)\n"
+        "Continuous:\nA=Pe^(rt)\n" "i rate per period, n periods:\nPV=FV/((1+i)^n)\n"
+        "Annuity of payments M, future:\nFV=M((1+i)^n-1)/i\n" "Annuity, present value:\nPV=M(1-(1+i)^-n)/i\n"
+        "Loan payment:\nM=PV*i/(1-(1+i)^-n)\n" "Effective yearly rate:\nEAR=(1+r/n)^n-1\n"
+        "If compounded continuously:\nEAR=e^r-1\n" "Rule of 72 (about), r in %:\nyears=72/r\n"
+        "\0"
+    "PHYSICS\0"
+        "v final, u start velocity:\nv=u+at\n" "s is displacement:\ns=ut+1/2at^2\n" "\nv^2=u^2+2as\n"
+        "\ns=(u+v)t/2\n" "Newton's second law:\nF=ma\n" "Weight, g=9.81 m/s^2:\nW=mg\n"
+        "Friction, N normal force:\nf=\303N\n" "Work, @ between F and d:\nW=Fd*cos(@)\n"
+        "Kinetic energy:\nKE=1/2mv^2\n" "Potential energy, height h:\nPE=mgh\n" "Power, F along v:\nP=W/t=Fv\n"
+        "Momentum:\np=mv\n" "Impulse:\nJ=Ft=\276p\n" "Circular motion:\na=v^2/r\n" "\nF=mv^2/r\n"
+        "Period T:\nv=2#r/T\n" "G=6.674*10^-11 N*m^2/kg^2:\nF=Gm\201m\202/(r^2)\n"
+        "Spring, stiffness k:\nF=-kx\n" "\nU=1/2kx^2\n" "Pendulum period, small swing:\nT=2#$L/g)\n"
+        "Mass on a spring:\nT=2#$m/k)\n" "Waves, wavelength \302:\nv=f\302\n" "Frequency and period:\nf=1/T\n"
+        "Ohm's law:\nV=IR\n" "Electric power:\nP=IV=I^2R=V^2/R\n" "Coulomb, k=8.99*10^9:\nF=kq\201q\202/(r^2)\n"
+        "Resistors in series:\nR=R\201+R\202\n" "Resistors in parallel:\n1/R=1/(R\201)+1/(R\202)\n"
+        "Capacitor charge and energy:\nQ=CV, U=1/2CV^2\n" "c=3.00*10^8 m/s:\nE=mc^2\n"
+        "Photon, h=6.626*10^-34 J*s:\nE=hf=hc/\302\n"
+        "Lens: d\201 object, d\202 image:\n1/f=1/(d\201)+1/(d\202)\n"
+        "\0"
+    "CHEMISTRY\0"
+        "Moles, M is molar mass:\nn=mass/M\n" "Molarity, V in liters:\nM=n/V\n"
+        "Dilution:\nM\201V\201=M\202V\202\n" "Ideal gas, T in kelvin:\nPV=nRT\n"
+        "Combined gas law:\nP\201V\201/(T\201)=P\202V\202/(T\202)\n" "Density:\nd=m/V\n" "\npH=-log([H+])\n"
+        "\npOH=-log([OH-])\n" "At 25 C:\npH+pOH=14\n" "Henderson-Hasselbalch:\npH=pKa+log([A-]/[HA])\n"
+        "Heat, c specific heat:\nq=mc\276T\n" "Gibbs free energy:\n\276G=\276H-T\276S\n"
+        "Rate law:\nrate=k[A]^m[B]^n\n" "First order:\nln([A])=ln([A]\200)-kt\n"
+        "First order half-life:\nt=ln(2)/k\n" "Arrhenius:\nk=Ae^(-Ea/(RT))\n"
+        "Nernst, n moles of electrons:\nE=E\200-RT/(nF)*ln(Q)\n" "At 25 C, in volts:\nE=E\200-0.0592/n*log(Q)\n"
+        "Gas constant:\nR=8.314 J/(mol*K)\n" "\nR=0.08206 L*atm/(mol*K)\n"
+        "Avogadro, per mole:\nN=6.022*10^23\n" "Faraday, coulombs per mole:\nF=96485\n"
+        "\0";
 
 /* In asm, below: compiled C took half a second over the popup's pixels, and
    keys pressed meanwhile were lost. fill_px: h rows of 1 + bytes/2 pixels
@@ -390,8 +707,8 @@ static void text(unsigned x, unsigned y, const char *s, uint16_t fg, uint16_t bg
     os_str(VPUTS, s);
 }
 
-/* GetCSC's scan codes for items 1-9, 0, then A-D: MATH APPS PRGM x⁻¹ */
-static const char keys[] = "\x22\x1A\x12\x23\x1B\x13\x24\x1C\x14\x21\x2F\x27\x1F\x2E";
+/* GetCSC's scan codes for items 1-9, 0, then A-E: MATH APPS PRGM x⁻¹ SIN */
+static const char keys[] = "\x22\x1A\x12\x23\x1B\x13\x24\x1C\x14\x21\x2F\x27\x1F\x2E\x26";
 
 /* Menu t's size: the columns its widest line takes, its items in n. */
 static unsigned size(const char *t, unsigned *n)
@@ -403,7 +720,7 @@ static unsigned size(const char *t, unsigned *n)
     return cols;
 }
 
-#define MENUS 14                 /* in M */
+#define MENUS 16                 /* in M */
 #define CALC  6                  /* Calculus, the tab after Algebra (0) */
 #define GEO   9                  /* Geometry, the last tab */
 #define ROWS  10                 /* items shown at once; more scroll */
@@ -415,8 +732,8 @@ static const uint8_t tops[] = { 0, CALC, GEO };   /* the tabs' menus */
    menus only puts them back before drawing the next. Algebra, Calculus and
    Geometry show the three tabs, the current one black (12 columns each and
    a 4 pixel gap: 312 pixels, as wide as the box); a submenu its own title. */
-static const char *hfind(const char *c);
-static uint8_t help(const char *e);
+static const char *hkey(const char *s);
+static uint8_t help(const char *c);
 
 static const char *popup(uint8_t m)
 {
@@ -486,17 +803,18 @@ static const char *popup(uint8_t m)
                 sel = (sel ? sel : n) - 1;
             else if (k == SK_DOWN)
                 sel = sel + 1 < n ? sel + 1 : 0;
-            else if (k == SK_PLUS) {            /* help, for a command that has an entry */
-                s = item(t, sel);
-                if (!sub(s) && hfind(*next(s) ? next(s) : s))
+            else if (k == SK_PLUS) {            /* help or formulas, for an item that has some */
+                if (hkey(item(t, sel)))
                     break;
             } else if (!(k == SK_2ND || (k == SK_RIGHT && tab == 3 && !sub(item(t, sel)))))
                 break;
         }
         restore_px(p, 640 - 8 * w4, w4, h, lit);
         s = item(t, sel);
+        if (k == SK_ENTER && *next(s) == 0x7e)         /* a Formulas topic: ENTER is its + */
+            k = SK_PLUS;
         if (k == SK_PLUS) {             /* the help screen; CLEAR comes back to this item */
-            uint8_t e = help(hfind(*next(s) ? next(s) : s));
+            uint8_t e = help(hkey(s));
             if (e == 5)
                 r = s;
             if (e == 1 && save_px(p, 640 - 8 * w4, w4, h, lit))
@@ -515,7 +833,7 @@ static const char *popup(uint8_t m)
             sel = 0;
         } else if (tab == 3 && (k == SK_LEFT || k == SK_CLEAR)) {
             uint8_t c = m;              /* up, onto the item that opened it */
-            t = menu(m = m == 13 || m < CALC ? 0 : m < GEO ? CALC : GEO);
+            t = menu(m = m >= 13 || m < CALC ? 0 : m < GEO ? CALC : GEO);
             for (sel = 0; sub(item(t, sel)) != c; sel++)
                 ;
         } else
@@ -558,8 +876,12 @@ uint8_t menu_key(unsigned bc)
         for (u = *u ? u : s; *u; u++) {
             uint8_t c = *u;
             c += c - 'A' < 26u ? 32 : 0;   /* lowercase */
-            if (c >= 0x80 || c == '(')
+            if (c == 0xFC)
+                os_key2(c, *++u);
+            else if (c >= 0x80 || c == '(')
                 os_key(c >= 0x80 ? c : K_LPAREN);
+            else if (CURAPP == 0x46)
+                os_key(c - 'a' + 0x9A);            /* a program's commands are capital letters (build 6) */
             else
                 os_key2(0xFC, 0xE2 + (c - 'a'));   /* a lowercase token (BB xx): only menus type commands, so typing S O L V E by hand is variables */
         }
@@ -567,18 +889,74 @@ uint8_t menu_key(unsigned bc)
     return 0;
 }
 
-/* + on a SymCE tab's item: its entry in H, for the screen below. */
-static const char *hfind(const char *c)
+/* The raw key hook in the program editor, whose key handler does nothing with the tabs' key 0x21. A pick on a
+   SymCE tab, seen with TEST still up: the OS gets CLEAR instead (returns 2), which closes the menu, and a key
+   is put in the keyboard buffer so the hook runs again at once. There, the menu gone, the item is typed, in
+   insert mode (overtype would eat a token of the line for every letter), and that key eaten (1). 0: the OS's. */
+#define EDPICK   (*(volatile uint8_t *)0xD0EE1F)        /* the item's KEYEXT byte + 1 */
+uint8_t menu_edit(unsigned key)
 {
-    const char *h = H;
-    for (; *h; h = next(next(next(next(h))))) {
+    uint8_t k = key, t = MENU[1] - 3, i = EDPICK, ins;
+    EDPICK = 0;
+    ins = (i & 0x80) >> 3;              /* TEXTFL bit 4 as it was with the menu up: the CLEAR below ends insert mode */
+    i &= 0x7F;
+    if (CURAPP != 0x46)
+        return 0;
+    if (!MENU[0]) {
+        if (!i || i > 0x2D)
+            return 0;
+        KEYEXT = i - 1;
+        TEXTFL |= 0x10;
+        menu_key(K_SYMCE << 8);
+        TEXTFL = (TEXTFL & ~0x10) | ins;
+        return 1;
+    }
+    if (MENU[0] != 9 || MENU[1] < 3)
+        return 0;
+    if (k == 0x05)                      /* kEnter */
+        i = MENU[2];
+    else if (k >= 0x8E && k <= 0x97)    /* k0..k9 */
+        i = k == 0x8E ? 9 : k - 0x8F;
+    else if (k >= 0x9A && k < 0xA0)     /* kCapA.. */
+        i = 10 + k - 0x9A;
+    else if (k == 0x32)                 /* MATH APPS PRGM x^-1 without ALPHA */
+        i = 10;
+    else if (k == 0x2C || k == 0x2D)
+        i = 11 + (k == 0x2D);
+    else if (k == 0xB6)
+        i = 13;
+    else
+        return 0;
+    if (i > 15 || !*item(menu(tops[t]), i))
+        return 0;
+    EDPICK = ((t << 4 | i) + 1) | (TEXTFL & 0x10) << 3;
+    *(volatile uint8_t *)0xD00587 = SK_UP;       /* kbdScanCode, and kbdSCR: a key is waiting */
+    *(volatile uint8_t *)0xD00080 |= 0x08;
+    return 2;
+}
+
+/* c's entry in h, a table of k strings an entry (H 4, F 2), or 0 */
+static const char *hfind(const char *h, uint8_t k, const char *c)
+{
+    uint8_t i;
+    while (*h) {
         const char *a = h, *b = c;
         while (*a && ((uint8_t)*a == (uint8_t)*b || (uint8_t)*a == (uint8_t)*b - 32u * ((uint8_t)*b - 'a' < 26u)))
             a++, b++;
         if (!*a && !*b)
             return h;
+        for (i = k; i; i--)
+            h = next(h);
     }
     return 0;
+}
+
+/* What + looks up for the menu item s: what it types, or a submenu's title. 0: it has no help and no formulas. */
+static const char *hkey(const char *s)
+{
+    if (!sub(s) && *next(s) && *next(s) != 0x7e)     /* a topic: by its label */
+        s = next(s);
+    return hfind(H, 4, s) || hfind(F, 2, s) ? s : 0;
 }
 
 static unsigned hsec(unsigned y, const char *s)   /* s's lines from row y; the row after */
@@ -594,56 +972,6 @@ static unsigned hsec(unsigned y, const char *s)   /* s's lines from row y; the r
         s += *s == '\n';
     } while (*s);
     return y;
-}
-
-/* A screen like the OS's Catalog Help for the entry e of H, over everything
-   below the status bar, the pixels under it saved like the popup's and put
-   back on the way out. ENTER returns 5 (kEnter: the OS picks the item, which
-   types the command), 2nd+MODE 0x40 (kQuit), CLEAR or ALPHA 1: back to the
-   menu as it was. Too colourful to save: 1, and nothing is drawn. */
-static uint8_t help(const char *e)
-{
-    uint16_t fg = DRAWFG, bg = DRAWBG;
-    uint8_t font = FONTFL, tf = TEXTFL, r = 0, k;
-    uint16_t *lit = (uint16_t *)(SAVE + 12 + 80 * 210);
-    volatile uint16_t *p = VRAM + 30 * 320;
-    unsigned y;
-    if (!save_px(p, 0, 80, 210, lit))
-        return 1;
-    FONTFL = font | 4;
-    TEXTFL = tf & ~8;
-    fill(0, 30, 320, 210, WHITE);
-    fill(0, 30, 320, 18, BLACK);
-    text(88, 32, "CATALOG HELP", WHITE, BLACK);
-    e = next(e);
-    y = hsec(52, e);
-    for (k = 0; k < 2; k++) {
-        fill(4, y + 2, 312, 1, BLACK);
-        e = next(e);
-        y = hsec(y + 6, e);
-    }
-    fill(0, 220, 320, 20, BLACK);
-    text(4, 222, "ENTER:paste CLEAR:back", WHITE, BLACK);
-    while (!r) {
-        while (!(k = os_getcsc()))
-            ;
-        if (k == SK_ENTER)
-            r = 5;
-        else if (k == SK_CLEAR || k == 0x30)
-            r = 1;
-        else if (k == SK_2ND) {
-            while (!(k = os_getcsc()))
-                ;
-            r = k == 0x37 ? 0x40 : 0;       /* skMode */
-        }
-    }
-    restore_px(p, 0, 80, 210, lit);
-    sync_px(p, PSHADOW1, PSHADOW2, 210);
-    DRAWFG = fg;
-    DRAWBG = bg;
-    FONTFL = font;
-    TEXTFL = tf;
-    return r;
 }
 
 /* ---- steps( : the worked solution, over everything below the status bar, after the answer ----
@@ -1035,6 +1363,26 @@ static const char R[] =
     "Integrate both sides\002Integrating undoes the derivative. + C is the constant every integral can have.\0"
     "Take e to both sides\002e^(ln u) is u. e^C and the sign of |u| fold into one new constant, still C.\0"
     "Undo the function on Y\002Use the inverse (tan undoes tan^-1, ln undoes e^) on both sides.\0"
+    "Root % passes the check\002Put it back in: the original is true, so it is an answer.\0"
+    "=Reverse the derivative of tan(%)\002The derivative of tan(u) is u'/cos(u)\001, so integrating goes back to tan(u). Divide by u'.\0"
+    "=Reverse the derivative of 1/tan(%)\002The derivative of -1/tan(u) is u'/sin(u)\001, so integrating goes back. Divide by u'.\0"
+    "The same integral is back: call it I\002Two rounds of by parts bring back the integral we started with, so solve for it.\0"
+    "Move the I term left, divide by %\002Add it to both sides so there is only one I term, then divide by its number.\0"
+    "=Let %1 = %2\002As the letter goes to infinity, %1 goes to 0 from above, so it is a limit at 0.\0"
+    "% makes a bottom 0, so it is not a solution\002The equation has no value there: you cannot divide by 0, even where the bottom cancels.\0"
+    "Let %\002Trig substitution: 1 - sin^2 = cos^2, so the root turns into a multiple of cos.\0"
+    "=In the new variable\002Put in both. The root times the d-term is a number times cos^2.\0"
+    "=Integrate cos^2\002The integral of cos^2 is (angle + sin x cos)/2.\0"
+    "=Put back %\002The angle is that arcsine, and its cosine is the root over its coefficient.\0"
+    "=Split off the root part\002Differentiate to check: what is left to integrate is % over the root.\0"
+    "=Table: 1 over a root\002The integral of 1/sqrt(u^2+c) is ln(u+sqrt(u^2+c)), with abs when c<0. Shift and scale to fit.\0"
+    "Series of e^x\002The sum of A^n/n! from 0 is e^A. Take off the terms before the start.\0"
+    "By parts on %\002u is this power of ln, dv the rest. Each round gives this term and lowers the power by one.\0"
+    "Solve each part on its own\002Then put the answers together.\0"
+    "Keep the values that fit every part\002An and needs all of them.\0"
+    "Keep the values that fit any part\002An or needs one of them.\0"
+    "A quadratic in X squared\002Solve for X^2 first (a, b, c: %). Each value of it gives plus and minus its square root, not real for a value below 0.\0"
+    "A sine or cosine runs from -1 to 1\002So look where it is -1 or 1. With an interval, compare its two ends too.\0"
     /* end stepscalc */;
 
 void steps_tok_(const uint8_t *t, char *out);
@@ -1091,11 +1439,11 @@ static void s_tx(int x, int by, const char *s, uint8_t sz, uint16_t col, uint8_t
     }
 }
 
-/* the length of the token at i: two bytes for the prefixes, as steps_tok_ reads them */
+/* the length of the token at i: two bytes for the prefixes, as steps_tok_ reads them, and for f_tok's glyphs */
 static unsigned s_tl(const uint8_t *t, unsigned i, unsigned n)
 {
     uint8_t c = t[i];
-    return (c == 0xBB || c == 0xEF || c == 0xAA || c == 0x7E || (c >= 0x5C && c <= 0x63 && c != 0x5F)) && i + 1 < n ? 2 : 1;
+    return (c == 0x01 || c == 0xBB || c == 0xEF || c == 0xAA || c == 0x7E || (c >= 0x5C && c <= 0x63 && c != 0x5F)) && i + 1 < n ? 2 : 1;
 }
 
 /* the token at i opens a bracket: ( or a function's name and (, logBASE( included, or a matrix's [ */
@@ -1153,9 +1501,9 @@ static void s_strip(const uint8_t **t, unsigned *n)
     }
 }
 
-static int s_isop(uint8_t c)    /* a sign, a relation, a comma, or, and, or the red marker */
+static int s_isop(uint8_t c)    /* a sign (05: f_tok's plus or minus), a relation, a comma, or, and, or the red marker */
 {
-    return !c || c == 0x70 || c == 0x71 || (c >= 0x6A && c <= 0x6F) || c == 0x2B || c == 0x3C || c == 0x40;
+    return !c || c == 0x05 || c == 0x70 || c == 0x71 || (c >= 0x6A && c <= 0x6F) || c == 0x2B || c == 0x3C || c == 0x40;
 }
 
 static void s_mx(const uint8_t *t, unsigned n, int x, int by, uint8_t sz, uint16_t col, uint8_t dr, struct bx *b);
@@ -1323,6 +1671,9 @@ static void s_items(const uint8_t *t, unsigned n, int x, int by, uint8_t sz, uin
                 if (o == 0xB0) {
                     s[m++] = '-';
                     i++;
+                } else if (o == 0x01) {
+                    s[m++] = t[i + 1];
+                    i += 2;
                 } else {
                     steps_tok_(t + i, s + m);
                     while (s[m])
@@ -1453,17 +1804,165 @@ static void s_mx(const uint8_t *t, unsigned n, int x, int by, uint8_t sz, uint16
                 if (o == 0x40) { s[0] = 'a'; s[1] = 'n'; s[2] = 'd'; s[3] = 0; }
                 gl = gr = 8;
             } else {
-                steps_tok_(t + j, s);
-                gl = o == 0x2B ? 0 : o == 0x70 || o == 0x71 ? (u ? 0 : 4) : (u ? 0 : 8);
-                gr = o == 0x2B ? 6 : o == 0x70 || o == 0x71 ? (u ? 0 : 4) : 8;
+                if (o == 0x05) {
+                    s[0] = '+';
+                    s[1] = 0;
+                } else
+                    steps_tok_(t + j, s);
+                gl = o == 0x2B ? 0 : o == 0x05 || o == 0x70 || o == 0x71 ? (u ? 0 : 4) : (u ? 0 : 8);
+                gr = o == 0x2B ? 6 : o == 0x05 || o == 0x70 || o == 0x71 ? (u ? 0 : 4) : 8;
             }
             s_tx(x + gl, by, s, sz, col, dr);
+            if (o == 0x05 && dr)                        /* the minus under the plus */
+                fill(x + gl + 1, by - 1, sz ? 5 : 8, sz ? 1 : 2, col);
             x += gl + s_tw(s, sz) + gr;
             u = 1;
         }
         i = j + 1;
     }
     b->w = x - x0;
+}
+
+/* ---- the formulas of F, under the help of a command and on a page of their own ---- */
+
+/* the line s of F as tokens in o: what s_mx reads; a glyph no token has is 01 and its code */
+static unsigned f_tok(const char *s, uint8_t *o)
+{
+    static const char a[] = "+-*/^()[],=<>'!.|$#@~ ";
+    static const uint8_t b[] = { 0x70, 0x71, 0x82, 0x83, 0xF0, 0x10, 0x11, 0x06, 0x07, 0x2B, 0x6A, 0x6B, 0x6C,
+                                 0xAE, 0x2D, 0x3A, 0xB2, 0xBC, 0xAC, 0x5B, 0x05, 0x29 };
+    unsigned n = 0, i;
+    for (; *s != '\n'; s++) {
+        for (i = 0; a[i] && a[i] != *s; i++)
+            ;
+        if (a[i]) {
+            o[n] = b[i];
+            if (n && b[i] == 0x71 && o[n - 1] == 0xF0)
+                o[n] = 0xB0;                    /* ^-1: a sign, or s_mx splits the term there */
+            n++;
+        } else {
+            if ((uint8_t)(*s - '0') > 9 && (uint8_t)(*s - 'A') > 25)
+                o[n++] = 0x01;
+            o[n++] = *s;
+        }
+    }
+    return n;
+}
+
+static const char *f_next(const char *f)        /* past a label and its formula */
+{
+    uint8_t k = 2;
+    while (k)
+        k -= *f++ == '\n';
+    return f;
+}
+
+/* The formulas from f on, from row y, as many as fit: returns the first that did not. The label in small grey,
+   the formula on its row where there is room, else under it; in the small font where the large is too wide. */
+static NOINLINE const char *f_draw(const char *f, int y)
+{
+    uint8_t t[96], sz;
+    char l[32];
+    int n, lw, h;
+    struct bx b;
+    DRAWBG = WHITE;
+    for (; *f; f = f_next(f), y += h) {
+        const char *s = f;
+        for (n = 0; *s != '\n'; s++)
+            l[n++] = *s;
+        l[n] = 0;
+        lw = n ? s_tw(l, 1) + 8 : 0;
+        n = f_tok(s + 1, t);
+        for (sz = 0; s_mx(t, n, 0, 0, sz, 0, 0, &b), b.w > 312 && !sz; sz++)
+            ;
+        h = lw + b.w > 312 ? 17 : 0;            /* the label on a row of its own */
+        if (y + h + b.a + b.d + 5 > 220)
+            break;
+        s_tx(4, y + (h ? SA : b.a), l, 1, C_WHY, 1);
+        s_mx(t, n, h ? 4 : 4 + lw, y + h + b.a, sz, C_MATH, 1, &b);
+        h += b.a + b.d + 5;
+    }
+    return f;
+}
+
+/* A screen like the OS's Catalog Help for c (hkey), over everything below the status bar, the pixels under it
+   saved like the popup's and put back on the way out: c's entry in H, then as many of its formulas in F as fit;
+   + turns to a page of all of them, which UP and DOWN scroll, and back. A submenu's name has only that page.
+   ENTER returns 5 (kEnter: the OS picks the item, which types the command; 1 on a submenu's), 2nd+MODE 0x40
+   (kQuit), CLEAR or ALPHA 1: back to the menu as it was. Too colourful to save: 1, and nothing is drawn. */
+static uint8_t help(const char *c)
+{
+    uint16_t fg = DRAWFG, bg = DRAWBG;
+    uint8_t font = FONTFL, tf = TEXTFL, r = 0, k, pg;
+    uint16_t *lit = (uint16_t *)(SAVE + 12 + 80 * 210);
+    volatile uint16_t *p = VRAM + 30 * 320;
+    const char *e = hfind(H, 4, c), *f = hfind(F, 2, c), *top, *end = "", *s;
+    unsigned y;
+    if (!save_px(p, 0, 80, 210, lit))
+        return 1;
+    TEXTFL = tf & ~8;
+    if (f)
+        for (f = next(f); !*f; f = next(f + 1))         /* no text: the next entry's */
+            ;
+    top = f;
+    pg = !e;
+    while (!r) {
+        FONTFL = font | 4;
+        fill(0, 30, 320, 210, WHITE);
+        fill(0, 30, 320, 18, BLACK);
+        text(pg ? 112 : 88, 32, pg ? "FORMULAS" : "CATALOG HELP", WHITE, BLACK);
+        y = 52;
+        if (!pg) {
+            y = hsec(y, s = next(e));
+            for (k = 0; k < 2; k++) {
+                fill(4, y + 2, 312, 1, BLACK);
+                s = next(s);
+                y = hsec(y + 6, s);
+            }
+            if (f && y < 190) {
+                fill(4, y + 2, 312, 1, BLACK);
+                y += 6;
+            }
+        }
+        if (f)
+            end = f_draw(pg ? top : f, y);
+        FONTFL = font | 4;
+        fill(0, 220, 320, 20, BLACK);
+        text(4, 222, pg ? e ? "+:help CLEAR:back" : "CLEAR:back" : *end ? "ENTER:paste +:formulas" : "ENTER:paste CLEAR:back", WHITE, BLACK);
+        if (pg) {
+            text(284, 222, top == f ? " " : "\x1E", WHITE, BLACK);
+            text(300, 222, *end ? "\x1F" : " ", WHITE, BLACK);
+        }
+        for (s = 0; !r && !s; ) {               /* s: draw again */
+            while (!(k = os_getcsc()))
+                ;
+            if (k == SK_ENTER)
+                r = e ? 5 : 1;
+            else if (k == SK_CLEAR || k == 0x30)
+                r = 1;
+            else if (k == SK_2ND) {
+                while (!(k = os_getcsc()))
+                    ;
+                r = k == 0x37 ? 0x40 : 0;       /* skMode */
+            } else if (pg && k == SK_DOWN && *end)
+                s = top = f_next(top);
+            else if (pg && k == SK_UP && top != f) {
+                for (s = f; f_next(s) != top; s = f_next(s))
+                    ;
+                top = s;
+            } else if (e && (k == SK_PLUS || (k == SK_DOWN && !pg)) && (pg || *end)) {
+                pg ^= 1;
+                s = top = f;
+            }
+        }
+    }
+    restore_px(p, 0, 80, 210, lit);
+    sync_px(p, PSHADOW1, PSHADOW2, 210);
+    DRAWFG = fg;
+    DRAWBG = bg;
+    FONTFL = font;
+    TEXTFL = tf;
+    return r;
 }
 
 /* the text of n tokens, at most lim characters (and a NUL) */
@@ -2062,17 +2561,19 @@ void steps_show(void)
 /* + in 2nd MATH, from the raw key hook (khook in app/main.asm: the OS has no
    menu hook event for it, and its own Catalog Help would explain the item's key
    code 0x21, a comma or whatever that token is, not the command). On a SymCE
-   tab's item: the help screen, and 1 (the key is eaten) or the key the OS is to
+   tab's item: the help screen (a submenu's name: its formulas), and 1 (the key is eaten) or the key the OS is to
    take in its place. 0: not ours, the OS's + goes on. */
 unsigned menu_help(void)
 {
-    const char *s, *e;
-    if (MENU[0] != 9 || CURAPP != 0x40 || MENU[1] < 3)
+    const char *s;
+    if (MENU[0] != 9 || (CURAPP != 0x40 && CURAPP != 0x46) || MENU[1] < 3)
         return 0;
+    if (CURAPP == 0x46)
+        return 1;               /* ignored: after the help screen the editor did not redraw under the closed menu */
     s = item(menu(tops[MENU[1] - 3]), MENU[2]);
-    if (!*s || sub(s) || !(e = hfind(*next(s) ? next(s) : s)))
-        return 1;               /* a submenu's name, say: nothing to show */
-    return help(e);
+    if (!*s || !(s = hkey(s)))
+        return 1;               /* nothing to show */
+    return help(s);
 }
 
 /* The SymCE tabs: 2nd MATH (TEST, menu 9) at home gets this table in place of
@@ -2084,13 +2585,14 @@ unsigned menu_help(void)
    keyExtend, where menu_key does the rest.
    ponytail: a copy, not read out of ROM; os_check already pins the OS. */
 static const uint8_t tabs[] = {
-    6, 6, 4, 16, 12, 15, 13, 0x54, 0x33, 0x74, 0, 0, 0,
+    6, 6, 4, 16, 15, 15, 13, 0x54, 0x33, 0x74, 0, 0, 0,
     0xFE, 0x0A, 0xFE, 0x0B, 0xFE, 0x0C, 0xFE, 0x0D, 0xFE, 0x0E, 0xFE, 0x0F,
     0xFE, 0x10, 0xFE, 0x11, 0xFE, 0x12, 0xFE, 0x13,
     0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8,
     0, 9, 0, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 15, 0, 16,
     0, K_SYMCE, 1, K_SYMCE, 2, K_SYMCE, 3, K_SYMCE, 4, K_SYMCE,
     5, K_SYMCE, 6, K_SYMCE, 7, K_SYMCE, 8, K_SYMCE, 9, K_SYMCE, 0x0A, K_SYMCE, 0x0B, K_SYMCE,
+    0x0C, K_SYMCE, 0x0D, K_SYMCE, 0x0E, K_SYMCE,
     0x10, K_SYMCE, 0x11, K_SYMCE, 0x12, K_SYMCE, 0x13, K_SYMCE, 0x14, K_SYMCE,
     0x15, K_SYMCE, 0x16, K_SYMCE, 0x17, K_SYMCE, 0x18, K_SYMCE, 0x19, K_SYMCE,
     0x1A, K_SYMCE, 0x1B, K_SYMCE, 0x1C, K_SYMCE, 0x1D, K_SYMCE, 0x1E, K_SYMCE,
@@ -2104,7 +2606,7 @@ static const uint8_t tabs[] = {
    the OS's cursor (the OS has drawn "n:" already). */
 const void *menu_tab(uint8_t event, uint8_t index)
 {
-    if (MENU[0] != 9 || CURAPP != 0x40)
+    if (MENU[0] != 9 || (CURAPP != 0x40 && CURAPP != 0x46))
         return 0;
     if (event == 0)
         return tabs;
@@ -2172,7 +2674,6 @@ static const char S[] =
     "AT +INFINITY\0" "\0" "Only approached at\n+infinity.\0"
     "AT -INFINITY\0" "\0" "Only approached at\n-infinity.\0"
     "MODE\0" "USE RADIAN\0" "This needs RADIAN mode.\nPress MODE and pick\nRADIAN.\0"
-    "TOO WIDE\0" "TRY MATHPRINT\0" "The answer is too wide.\nTry MathPrint (MODE).\0"
     "TOO WIDE\0" "\0" "The answer is too wide\nfor the screen.\0"
     "NO SOLUTION\0" "PARALLEL\0" "The lines are parallel:\nthey never meet.\0"
     "NO SOLUTION\0" "COLLINEAR\0" "The points are on one\nline.\0"
@@ -2183,6 +2684,13 @@ static const char S[] =
     "INVALID DIM\0" "\0" "Needs a square matrix,\nup to 4x4 (vectors up\nto 3 long).\0"
     "DIM MISMATCH\0" "\0" "The two vectors need the\nsame length.\0"
     "SYMCE LIMIT\0" "ANS\0" "SymCE can't do this one\nexactly. Ans can't be a\nlist or equation here.\0"
+    "SYMCE LIMIT\0" "SOLVE\0" "SymCE can't do this one\nexactly. For a decimal:\nNSOLVE(eq,var).\0"
+    "SYMCE LIMIT\0" "NSOLVE\0" "No solution found near\nthe guess. Try another:\nNSOLVE(eq,var,guess).\0"
+    "SYMCE LIMIT\0" "DIVISORS\0" "Too many divisors to show,\nor n is past 14 digits.\0"
+    "SYMCE LIMIT\0" "EXACT\0" "Whole numbers only, with\nat most 64 digits.\0"
+    "SYMCE LIMIT\0" "ISPRIME\0" "Needs a whole number of at\nmost 14 digits.\0"
+    "SYMCE LIMIT\0" "NEXTPRIME\0" "Needs a whole number of at\nmost 14 digits.\0"
+    "SYMCE LIMIT\0" "POWMOD\0" "Needs whole numbers, m of\nat most 14 digits.\0"
     "SYMCE LIMIT\0" "\0" "SymCE can't do this one\nexactly.\0"
     "\0";
 
@@ -2239,7 +2747,7 @@ uint8_t menu_err(void)
 }
 
 /* The entry points, first in the image (src/engine.ld): the homescreen hook
-   jumps to +0, the menu hook to +4, the raw key hook to +8, the localize hook's error text to +12, steps +16, the paren pass +20, err_save +24, err_put +28. */
+   jumps to +0, the menu hook to +4, the raw key hook to +8, the localize hook's error text to +12, steps +16, the paren pass +20, err_save +24, err_put +28, menu_edit +32. */
 __asm__(
 "	.section	.text._symce_menu,\"ax\",@progbits\n"
 "	.globl	_symce_menu\n"
@@ -2252,6 +2760,7 @@ __asm__(
 "	jp	_paren_pass\n"
 "	jp	_err_save\n"
 "	jp	_err_put\n"
+"	jp	_menu_edit\n"
 );
 
 /* The OS side, register arguments. Each sets iy to the OS's flags, which

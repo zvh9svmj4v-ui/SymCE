@@ -9,8 +9,9 @@ CASES = (
     ("FACTOR->Y1, Y= shows it", "alpha down 2 xton ^ 2 - 1 ) sto vars right 1 1 enter . . y= .", b"(X-1)(X+1)", 0),
     ("FACTOR->Str1, recalled", "alpha down 2 xton ^ 2 - 4 ) sto vars 7 1 enter . . vars 7 1 enter . .", b"(X-2)(X+2)", 0),
     ("numeric ->A, SOLVE sees it", PD + "sto alpha math enter . . alpha down 1 xton 2nd math 1 alpha math , xton ) enter . .", b"X=3", 0),
-    ("Graph Ans (item 11) fills Y1 and opens the grapher", "alpha down 2 xton ^ 2 - 1 ) enter . . alpha down up enter w3000 y= w1500 .", b"(X-1)(X+1)", 0),
-    ("Graph Ans again goes to Y2", "alpha down 2 xton ^ 2 - 1 ) enter . . alpha down up enter w3000 clear w2000 alpha down 2 xton ^ 2 - 4 ) enter . . alpha down up enter w3000 y= w1500 .", b"(X-2)(X+2)", 0),
+    ("Graph Ans (item 14) fills Y1 and opens the grapher", "alpha down 2 xton ^ 2 - 1 ) enter . . alpha down up up enter w3000 y= w1500 .", b"(X-1)(X+1)", 0),
+    ("Graph Ans again goes to Y2", "alpha down 2 xton ^ 2 - 1 ) enter . . alpha down up up enter w3000 clear w2000 alpha down 2 xton ^ 2 - 4 ) enter . . alpha down up up enter w3000 y= w1500 .", b"(X-2)(X+2)", 0),
+    ("Graph Ans from the 2nd MATH tab", "alpha down 2 xton ^ 2 - 1 ) enter . . 2nd math left left left . up . up . enter w3000 y= w1500 .", b"(X-1)(X+1)", 0),
     ("symbolic ->A is an error", "alpha down 2 xton ^ 2 - 1 ) sto alpha math enter . .", b"NOT A NUMBER", 0x2B),
 )
 

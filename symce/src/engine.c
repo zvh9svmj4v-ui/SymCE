@@ -162,7 +162,7 @@
 #define MODE_PRGM 0xC0        /* symce_engine only (both high bits, which no other caller sets): expr("cmd(...)") inside a TI-BASIC program,
                                  the parser hook's A=1 (app/main.asm phook). No Ans, any width, no steps( , no Ans sync; the answer
                                  is tokens ready for the OS to parse again: a number as it is, anything symbolic as a string (2A first) */
-#define MODE_WRAP 0x80        /* symce_engine only (bit 7 set, bit 6 clear): wrap bare commands in TI-BASIC into expr("...") */
+#define MODE_WRAP 0x80        /* symce_engine only (bit 7 set, bit 6 clear): wrap bare commands in TI-BASIC into expr("..."). Exactly this value: Graph Ans is 0x81 */
 /* The step log, STOFF bytes into `work` (0xD13800 on the calculator: past the pool and nested()'s
    buffers, in the grapher's undo-log area (dead whenever the engine runs: the pool already covers
    its start; the text park (graph.c symce_text) shares 0xD13800 but is used only inside a grapher
@@ -278,12 +278,19 @@ typedef struct {
     uint8_t  pl;              /* usub(): the new variable is positive, so pfrac() writes ln(u), not ln|u| */
     uint8_t  deg;             /* MODE_DEG */
     uint8_t  noexp;           /* SOLVE: sin(2X) stays a kernel, TEXPAND's double angle is not wanted */
+    uint8_t  rec, nbar;       /* 1 while the parse keeps every divisor in bar (barred(), fxmore()), then 2 */
+    uint8_t  came;            /* how fxsolve() answered: 3 bottom multiplied out, 2 fxtrig(), 1 its second look, which saw the divisors */
+    poly_t  *bar[4];
     uint8_t  wide;            /* the answer may be wider than the screen when steps( shows it (trig SOLVE: n families) */
     uint8_t  inans;           /* reading SymCE's own Ans: a comma is glyph 0x2C */
+    uint8_t  cx;              /* EXPAND(: the i token is i */
+    uint8_t  flip;            /* LIMIT at ±∞ read again as 0+: this letter is ±1/itself */
+    int8_t   fs;              /* and the sign */
     uint8_t  nk;              /* kernels, at ranks nv.. after the variables: */
     uint8_t  kf[NV];          /* K_SIN.., */
     rat_t   *ka[NV], *kb[NV]; /* argument, and a logarithm's base (0: e) */
     rat_t   *la, *lb;         /* calc2()'s limits, whose π and e lin() keeps in step with the kernels it renumbers */
+    const rat_t *gc;          /* defint()'s F(a) while evalat() makes F(b): the kernels no one holds give up their slots */
     rat_t   *tb;              /* TOLN's and TOLOGBASE's base (0: e) */
     const uint8_t *(*look)(uint8_t);   /* letter token -> its stored TI real, or 0 */
     uint32_t sm;              /* SOLVE's unknowns, a bit per letter: the other letters are looked up */
@@ -824,6 +831,8 @@ static int plain(const rat_t *r)
            (!r->n.n || (r->n.n == 1 && !x->mono && x->rad == 1));
 }
 
+static int fxbar(ps_t *s, const rat_t *f);
+
 /* a *= f, or a /= f when inv; 0 when that divides by zero. Speed: two plain
    numbers are one coefficient times another, what the whole way below comes
    to (its reduce() then scales by 1); it still goes when that overflows, to
@@ -832,6 +841,7 @@ static int rmulinto(ps_t *s, rat_t *a, const rat_t *f, uint8_t inv)
 {
     term_t t, c;
     if (inv && !f->n.n) return 0;
+    if (inv && s->rec == 1 && !fxbar(s, f)) return 0;
     if (s->top < s->lim && plain(a) && plain(f)) {
         if (!f->n.n) a->n.n = 0;
         if (!a->n.n) return 1;
@@ -878,6 +888,7 @@ static int powinto(ps_t *s, rat_t *acc, int32_t e)
 {
     rat_t *b = get(s);
     if (!b || (!acc->n.n && e <= 0)) return 0;  /* 0^0, and 0^-1 divides by zero */
+    if (e < 0 && s->rec == 1 && !fxbar(s, acc)) return 0;
     *b = *acc;
     if (e < 0) {
         acc->n = b->d; acc->d = b->n; e = -e;
@@ -963,9 +974,12 @@ static rat_t *keep(ps_t *s, const rat_t *r);
 static int kvar(ps_t *s, rat_t *out, uint8_t f, rat_t *a, rat_t *b);
 static int haskern(const ps_t *s, const rat_t *r, uint8_t pi);
 static int isnum(const rat_t *r, int32_t v);
+NOINLINE static int apply(ps_t *s, rat_t *out, uint8_t h, rat_t *a, rat_t *b, rat_t *c);
 static int sym(const poly_t *p);
 static int pos(const rat_t *r);
 static int dep(const ps_t *s, const rat_t *r, uint8_t j);
+NOINLINE static int ksign(const ps_t *s, const rat_t *r);
+static int lnplus(const ps_t *s, const rat_t *r);
 
 /* ---- parser: each level returns 0 on anything out of scope ---- */
 
@@ -1080,7 +1094,14 @@ static int primary(ps_t *s, rat_t *out)
             return preal(&out->n, v);
         }
         rconst(out, 1);
-        out->n.t[0].mono = 1u << 4 * (NV - 1 - s->rank[c - T_VAR0]);
+        if (c == s->flip) { out->n.t[0].num = s->fs; out->d.t[0].mono = 1u << 4 * (NV - 1 - s->rank[c - T_VAR0]); }
+        else out->n.t[0].mono = 1u << 4 * (NV - 1 - s->rank[c - T_VAR0]);
+        return 1;
+    }
+    if ((c == T_I && s->inans == 2) || (c == 0x2C && s->cx && !s->inans)) {  /* zeroat()'s glyph; EXPAND('s token */
+        s->i++;
+        rconst(out, 1);
+        out->n.t[0].rad = IMAG | 1;
         return 1;
     }
     if (c == T_ANS && s->ans && s->ans[0] == ANS_REAL) {
@@ -1169,6 +1190,14 @@ static int power(ps_t *s, rat_t *out)
             s->kn & KX_POW && (sym(p) || sym(&e->d) || (isconst(&e->d) && p->n == 1 && !p->t[0].mono && p->t[0].rad == 1 &&
                                                           p->t[0].den != 1 && sym(&out->n)))) {
             rat_t *b;
+            uint8_t k;
+            for (k = 0; k < s->nk && !(s->kf[k] == K_EXP && out->n.n == 1 && out->n.t[0].mono == 1u << 4 * KN(s, k)); k++) ;
+            if (!s->home && k < s->nk && out->n.t[0].num == 1 && out->n.t[0].den == 1 && out->n.t[0].rad == 1 &&
+                isconst(&out->d) && out->d.t[0].num == out->d.t[0].den) {   /* (e^u)^v = e^(uv), u real */
+                if (!(b = get(s)) || !rmulinto(s, e, s->ka[k], 0) || !apply(s, out, K_EXP, e, b, 0)) return 0;
+                s->top -= 2;
+                continue;
+            }
             if (!out->n.n || (s->home ? haskern(s, out, 0) || haskern(s, e, 0) : !pos(out) && !(s->kn & KX_ALT && out->n.n == 1 && !out->n.t[0].mono && isconst(&out->d))) || !(b = keep(s, e))) return 0;
             s->top--;
             if (!isnum(out, 1) && !kvar(s, out, K_POW, out, b)) return 0;
@@ -1202,7 +1231,7 @@ static int term(ps_t *s, rat_t *out)
         int c = peek(s);
         if (c == T_MUL || c == T_DIV) s->i += s->in[s->i] == T_EXT ? 2 : 1;
         else if (!is_digit(c) && c != T_DOT && !is_var(c) && c != T_LPAR && c != T_ANS && c != T_SQRT &&
-                 c != T_ABS && !ishead(s)) break;
+                 c != T_ABS && !(c == T_I && s->inans == 2) && !(c == 0x2C && s->cx && !s->inans) && !ishead(s)) break;
         if (!unary(s, f) || !rmulinto(s, out, f, c == T_DIV)) return 0;
     }
     s->top--;
@@ -1333,13 +1362,23 @@ static int lg(const poly_t *p, int32_t *l, int32_t *g)
     return 1;
 }
 
+/* p times c does not overflow. Asked before scale() where r goes on being used: a step is printed in the middle of
+   the work, and half a scale() would leave another number. */
+static int fits(const poly_t *p, const term_t *c)
+{
+    const term_t *t;
+    term_t z;
+    for (t = p->t; t < p->t + p->n; t++) if (!rmul(&z, t, c)) return 0;
+    return 1;
+}
+
 static int whole(rat_t *r)
 {
     int32_t l = 1, g = 0;
     term_t f;
     f.rad = 1;
     return lg(&r->n, &l, &g) && lg(&r->d, &l, &g) && rset(&f, l, g) &&
-           scale(&r->n, &f) && scale(&r->d, &f);
+           fits(&r->n, &f) && fits(&r->d, &f) && scale(&r->n, &f) && scale(&r->d, &f);
 }
 
 /* A polynomial as emit() writes it. A fraction as N/D, D's first term
@@ -1482,7 +1521,9 @@ enum { C_LEFT = 1, C_RIGHT, C_SOLVE, C_CSOLVE, C_CZEROS, C_CPOLYROOTS, C_POLYROO
        C_PERPBISECTOR, C_PARTITION, C_AREA, C_PERIMETER, C_CENTROID, C_CIRCUMCENTER, C_ORTHOCENTER,
        C_INCENTER, C_HYPOT, C_LEG, C_CIRCLE, C_ROTATE, C_DILATE,
        /* the Matrix menu's: matrix() */
-       C_MDET, C_MINV, C_MRREF, C_MTRANS, C_DOTP, C_CROSSP, C_NORM,
+       C_MDET, C_MINV, C_MRREF, C_MTRANS, C_DOTP, C_CROSSP, C_NORM, C_NSOLVE,
+       /* the Number menu's: numcmd() */
+       C_ISPRIME, C_NEXTPRIME, C_DIVISORS, C_POWMOD, C_EXACT,
        /* steps( wraps a whole entry (symce_engine); anywhere else it is an error */
        C_STEPS, NCMD = C_STEPS };
 static const char cmds[] = "LEFT\0RIGHT\0SOLVE\0CSOLVE\0CZEROS\0CPOLYROOTS\0POLYROOTS\0"
@@ -1494,7 +1535,7 @@ static const char cmds[] = "LEFT\0RIGHT\0SOLVE\0CSOLVE\0CZEROS\0CPOLYROOTS\0POLY
     "DISTANCE\0SLOPE\0PARALLEL\0PERPENDICULAR\0INTERSECT\0REFLECT\0MIDPOINT\0LINE\0"
     "PERPBISECTOR\0PARTITION\0AREA\0PERIMETER\0CENTROID\0CIRCUMCENTER\0ORTHOCENTER\0"
     "INCENTER\0HYPOT\0LEG\0CIRCLE\0ROTATE\0DILATE\0"
-    "MDET\0MINV\0MRREF\0MTRANS\0DOTP\0CROSSP\0NORM\0STEPS";
+    "MDET\0MINV\0MRREF\0MTRANS\0DOTP\0CROSSP\0NORM\0NSOLVE\0ISPRIME\0NEXTPRIME\0DIVISORS\0POWMOD\0EXACT\0STEPS";
 
 typedef struct {
     int8_t  d;                /* degree */
@@ -1943,8 +1984,8 @@ static int root(ps_t *s, rat_t *r, const poly_t *f, uint8_t j)
     return rationalize(s, r) && reduce(s, r) == 1;
 }
 
-/* f in one variable has no real root: every power even and every
-   coefficient positive, or a quadratic with D < 0 */
+/* f in one variable has no real root: every power even, every coefficient
+   positive and a constant term (X² has one), or a quadratic with D < 0 */
 static int noroot(const poly_t *f, uint8_t j)
 {
     const term_t *x;
@@ -1955,7 +1996,7 @@ static int noroot(const poly_t *f, uint8_t j)
         if (e & 1 || x->num < 0) pos = 0;
         if (e < 3) c[e] = x->num;
     }
-    return pos || (vdeg(f, j) == 2 && (int64_t)c[1] * c[1] < 4 * (int64_t)c[2] * c[0]);
+    return (pos && c[0]) || (vdeg(f, j) == 2 && (int64_t)c[1] * c[1] < 4 * (int64_t)c[2] * c[0]);
 }
 
 
@@ -1969,9 +2010,13 @@ static uint8_t putroot(const ps_t *s, rat_t *r, uint8_t *out, uint8_t n)
     if (!lg(&r->n, &l, &g)) return 0;
     if (l == 1) return answer(s, r, out, n);
     f.mono = 0; f.rad = 1; f.num = l; f.den = 1;
-    if (!scale(&r->n, &f)) return 0;
+    if (!fits(&r->n, &f)) return 0;
     PUT(T_LPAR);
-    if (!(n = emit(s, &r->n, out, n))) return 0;
+    scale(&r->n, &f);
+    n = emit(s, &r->n, out, n);
+    f.num = 1; f.den = l;
+    scale(&r->n, &f);                           /* r as it came: with steps( the solver goes on with it */
+    if (!n) return 0;
     PUT(T_RPAR);
     PUT(T_DIV);
     return number(out, n, l);
@@ -2416,8 +2461,520 @@ NOINLINE static uint8_t nroots(ps_t *s, poly_t *p, uint8_t j, uint8_t *out)
     }
     for (e = 10; e > 3; e--)
         if ((n = putlist(out, z, m, e)) && width(out, n, s->mp) <= SCR_WIDTH) return n;
+    for (e = 6; e > 3; e--) if ((n = putlist(out, z, m, e))) return n;   /* past the screen: the answer view */
     return error(out, "TOO WIDE", "", "");
 }
+
+/* ---- NSOLVE(eq,V[,guess]): the entry's tokens evaluated in fp_t, each value
+   with a bound on its error, so a sign is only believed when it is certain.
+   Any token or point it cannot vouch for is refused. */
+typedef struct { fp_t v, e; } nv_t;
+#define NVS 28
+/* all of it lives in the engine's work area: the calculator's stack is 4 KB */
+typedef struct {
+    const uint8_t *in;
+    unsigned len, i;
+    uint8_t var, bad, undef, depth, sp;
+    fp_t vx, g, h, x[2], f[2], lx[2], lf[2], top, tol;
+    nv_t st[NVS];
+    uint8_t t2[MAXOUT];
+} ne_t;
+typedef char ne_fits[sizeof(ne_t) <= SYMCE_WORK ? 1 : -1];
+
+/* fp_t by pointer only: each one passed or returned by value costs the calculator a
+   stack temporary. r may be a or b. */
+NOINLINE static void nsub(fp_t *r, const fp_t *a, const fp_t *b)
+{
+    fp_t t = *b;
+    t.m = -t.m;                                     /* |m| < 2^62 */
+    fadd(r, a, &t);
+}
+NOINLINE static int ngt(const fp_t *a, const fp_t *b) { fp_t t; nsub(&t, a, b); return t.m > 0; }
+NOINLINE static void nneg(fp_t *a) { a->m = -a->m; }
+NOINLINE static void nabs(fp_t *a) { if (a->m < 0) a->m = -a->m; }
+NOINLINE static void nhalf(fp_t *a, int k) { if (a->m) a->e -= k; }
+NOINLINE static int nagt(const fp_t *a, const fp_t *b) { fp_t t = *a; nabs(&t); return ngt(&t, b); }    /* |a| > b */
+NOINLINE static int nagti(const fp_t *a, long k) { fp_t t; fset(&t, k, 0); return nagt(a, &t); }
+#define npi(a)  fset(a, 3622009729038561421LL, -60)
+#define nln2(a) fset(a, 0x2C5C85FDF473DE6ALL, -62)
+
+static int32_t nround(const fp_t *a)
+{
+    fp_t b = *a;
+    int32_t k;
+    nabs(&b); k = (int32_t)toint(&b, 1);
+    return a->m < 0 ? -k : k;
+}
+/* r = x - k c */
+NOINLINE static void nreduce(fp_t *r, const fp_t *x, int32_t k, const fp_t *c)
+{
+    fp_t t;
+    fset(&t, k, 0); fmul(&t, &t, c); nsub(r, x, &t);
+}
+NOINLINE static void nexp(fp_t *x)          /* |x| <= 100 */
+{
+    fp_t c, r, t, u, one;
+    int32_t k;
+    uint8_t i;
+    nln2(&c); fdiv(&t, x, &c); k = nround(&t);
+    nreduce(&r, x, k, &c);
+    fset(&one, 1, 0); t = one;
+    for (i = 17; i; i--) { fmul(&t, &t, &r); fset(&u, i, 0); fdiv(&t, &t, &u); fadd(&t, &one, &t); }
+    if (t.m) t.e += (int)k;
+    *x = t;
+}
+NOINLINE static void nln(fp_t *x)           /* x > 0 */
+{
+    int k = x->e + 61, i;
+    fp_t y, y2, t, u, v;
+    x->e = -61;
+    fset(&u, 181, -7);
+    if (ngt(x, &u)) { x->e--; k++; }
+    fset(&u, 1, 0);
+    nsub(&y, x, &u); fadd(&v, x, &u); fdiv(&y, &y, &v);
+    fmul(&y2, &y, &y); fset(&t, 0, 0);
+    for (i = 23; i > 0; i -= 2) {
+        fset(&u, 1, 0); fset(&v, i, 0); fdiv(&u, &u, &v);
+        fmul(&v, &t, &y2); fadd(&t, &u, &v);
+    }
+    fmul(&t, &t, &y); nhalf(&t, -1);
+    nln2(&u); fset(&v, k, 0); fmul(&u, &v, &u); fadd(x, &u, &t);
+}
+NOINLINE static void nsin(fp_t *x, uint8_t cosine)    /* |x| <= 1000 */
+{
+    fp_t h, r, r2, t, u, one;
+    int32_t k;
+    uint8_t q, i;
+    npi(&h); nhalf(&h, 1);
+    fdiv(&t, x, &h); k = nround(&t);
+    q = (uint8_t)(k + cosine) & 3;
+    nreduce(&r, x, k, &h); fmul(&r2, &r, &r);
+    fset(&one, 1, 0); t = one;
+    for (i = q & 1 ? 20 : 21; i > 1; i -= 2) { fmul(&t, &t, &r2); fset(&u, i * (i - 1), 0); fdiv(&t, &t, &u); nsub(&t, &one, &t); }
+    if (!(q & 1)) fmul(&t, &t, &r);
+    if (q & 2) nneg(&t);
+    *x = t;
+}
+NOINLINE static void nsqrt(fp_t *x)         /* x >= 0 */
+{
+    fp_t r, u;
+    uint8_t i;
+    if (!x->m) return;
+    fset(&r, 1, (x->e + 62) / 2);
+    for (i = 0; i < 8; i++) { fdiv(&u, x, &r); fadd(&r, &r, &u); nhalf(&r, 1); }
+    *x = r;
+}
+NOINLINE static void natan(fp_t *x)
+{
+    fp_t a = *x, t, a2, u, v;
+    int i;
+    uint8_t big, neg = x->m < 0;
+    nabs(&a);
+    fset(&u, 1, 0);
+    big = ngt(&a, &u);
+    if (big) fdiv(&a, &u, &a);
+    for (i = 0; i < 2; i++) {
+        fmul(&v, &a, &a); fadd(&v, &u, &v); nsqrt(&v); fadd(&v, &u, &v); fdiv(&a, &a, &v);
+    }
+    fmul(&a2, &a, &a); fset(&t, 0, 0);
+    for (i = 27; i > 0; i -= 2) {
+        fset(&v, i, 0); fdiv(&v, &u, &v);
+        fmul(&t, &t, &a2); nsub(&t, &v, &t);
+    }
+    fmul(&a, &t, &a); nhalf(&a, -2);
+    if (big) { npi(&u); nhalf(&u, 1); nsub(&a, &u, &a); }
+    if (neg) nneg(&a);
+    *x = a;
+}
+
+NOINLINE static void nround_err(nv_t *r) { fp_t t = r->v; nabs(&t); nhalf(&t, 52); fadd(&r->e, &r->e, &t); }
+NOINLINE static void nemul(nv_t *a, const nv_t *b)
+{
+    fp_t t = a->v, u = b->v;
+    nabs(&t); fmul(&t, &t, &b->e);
+    nabs(&u); fmul(&u, &u, &a->e);
+    fadd(&t, &t, &u);
+    fmul(&u, &a->e, &b->e); fadd(&a->e, &t, &u);
+    fmul(&a->v, &a->v, &b->v);
+    nround_err(a);
+}
+NOINLINE static void nediv(ne_t *q, nv_t *a, const nv_t *b)
+{
+    fp_t t = b->e;
+    nhalf(&t, -1);
+    if (!nagt(&b->v, &t)) { q->undef = 1; return; }
+    fdiv(&a->v, &a->v, &b->v);
+    t = a->v; nabs(&t); fmul(&t, &t, &b->e); fadd(&a->e, &a->e, &t);
+    t = b->v; nabs(&t); nsub(&t, &t, &b->e); fdiv(&a->e, &a->e, &t);
+    nround_err(a);
+}
+NOINLINE static nv_t *nepush(ne_t *q, int64_t m)     /* 0 when full: q->bad */
+{
+    nv_t *r;
+    if (q->sp >= NVS) { q->bad = 1; return 0; }
+    r = &q->st[q->sp++]; fset(&r->v, m, 0); fset(&r->e, 0, 0);
+    return r;
+}
+/* a = f(a); slope bounds |f'| near a */
+NOINLINE static void nefn(ne_t *q, uint8_t f, nv_t *a)
+{
+    fp_t r = a->v, slope, t;
+    fset(&slope, 1, 0);
+    t = slope; nhalf(&t, 20);
+    if (ngt(&a->e, &t)) { q->undef = 1; return; }
+    if (f == T_EXP) {
+        if (nagti(&a->v, 100)) { q->undef = 1; return; }
+        nexp(&r); slope = r; nhalf(&slope, -1);
+    } else if (f == T_LN || f == T_LOG || f == T_SQRT) {
+        if (f == T_SQRT && !a->v.m && !a->e.m) return;
+        nsub(&t, &a->v, &a->e);                     /* the low end of a */
+        if (t.m <= 0) { q->undef = 1; return; }
+        if (f == T_SQRT) { nsqrt(&r); fdiv(&slope, &slope, &r); }
+        else {
+            nln(&r); fdiv(&slope, &slope, &t);
+            if (f == T_LOG) { fset(&t, 10, 0); nln(&t); fdiv(&r, &r, &t); }
+        }
+    } else if (f == T_ABS) nabs(&r);
+    else if (f == T_ATAN) natan(&r);
+    else {                              /* sin cos tan */
+        if (nagti(&a->v, 1000)) { q->bad = 1; return; }
+        if (f == T_TAN) {
+            nv_t c;
+            c.v = a->v; nsin(&c.v, 1); nsin(&a->v, 0);
+            t = slope; nhalf(&t, 48);
+            fadd(&a->e, &a->e, &t); c.e = a->e;
+            nediv(q, a, &c);
+            return;
+        }
+        nsin(&r, f != T_SIN);
+    }
+    fmul(&a->e, &a->e, &slope);
+    fset(&t, 1, 0); nhalf(&t, 48);
+    slope = r; nabs(&slope); nhalf(&slope, 48);
+    fadd(&slope, &slope, &t); fadd(&a->e, &a->e, &slope);
+    a->v = r;
+}
+/* a = a^b; b is used up */
+NOINLINE static void nepow(ne_t *q, nv_t *a, nv_t *b)
+{
+    if (!b->e.m && !nagti(&b->v, 64)) {
+        int32_t k = nround(&b->v);
+        fp_t t;
+        fset(&t, k, 0); nsub(&t, &b->v, &t);
+        if (!t.m) {                                 /* whole power */
+            uint8_t i, n = (uint8_t)(k < 0 ? -k : k);
+            if (!k && !nagt(&a->v, &a->e)) { q->undef = 1; return; }   /* 0^0 */
+            fset(&b->v, 1, 0); fset(&b->e, 0, 0);
+            for (i = 0; i < n; i++) nemul(b, a);
+            fset(&a->v, 1, 0); fset(&a->e, 0, 0);
+            if (k < 0) nediv(q, a, b); else *a = *b;
+            return;
+        }
+    }
+    if (!ngt(&a->v, &a->e)) { q->undef = 1; return; }   /* shortcut: no odd roots of negatives */
+    nefn(q, T_LN, a); nemul(a, b); nefn(q, T_EXP, a);
+}
+
+/* the parser: each level leaves one value on q->st, unless q->bad */
+#define NPK(q) ((q)->i < (q)->len ? (q)->in[(q)->i] : 0)
+#define NTOP(q) (&(q)->st[(q)->sp - 1])
+#define NSEC(q) (&(q)->st[(q)->sp - 2])
+static void neunary(ne_t *q);
+static void nesum(ne_t *q);
+NOINLINE static void nenumber(ne_t *q, nv_t *r)
+{
+        uint8_t c;
+        int64_t m = 0, d = 1;
+        uint8_t dot = 0, nd = 0, any = 0;
+        for (; ((c = NPK(q)) >= 0x30 && c <= 0x39) || c == T_DOT; q->i++) {
+            if (c == T_DOT) { if (dot++) q->bad = 1; continue; }
+            any = 1;
+            if (++nd > 14) { q->bad = 1; break; }
+            m = m * 10 + (c - 0x30);
+            if (dot) d *= 10;
+        }
+        if (!any) q->bad = 1;
+        {
+            fp_t t;
+            fset(&r->v, m, 0); fset(&t, d, 0); fdiv(&r->v, &r->v, &t);
+        }
+        if (d > 1) nround_err(r);
+}
+static void neatom(ne_t *q)
+{
+    nv_t *r = nepush(q, 0);
+    uint8_t c = NPK(q), f = 0;
+    if (!r) return;
+    if ((c >= 0x30 && c <= 0x39) || c == T_DOT) { nenumber(q, r); return; }
+    q->i++;
+    if (c == q->var) { r->v = q->vx; return; }
+    if (c == T_PI) { npi(&r->v); nround_err(r); return; }
+    if (c == T_BB && NPK(q) == 0x31) { q->i++; fset(&r->v, 1, 0); nexp(&r->v); nround_err(r); return; }
+    if (c == T_LPAR) f = 1;
+    else if (c == T_SIN || c == 0xC4 || c == T_TAN || c == T_ATAN || c == T_LN || c == T_LOG || c == T_SQRT ||
+             c == T_ABS || c == T_EXP) f = c;
+    if (!f || ++q->depth > 5) { q->bad = 1; return; }
+    q->sp--;                            /* the bracket's sum takes this slot */
+    nesum(q);
+    q->depth--;
+    if (NPK(q) == T_RPAR) q->i++;
+    else if (q->i < q->len && NPK(q) != T_EQ && NPK(q) != T_COMMA) q->bad = 1;
+    if (f != 1 && !q->bad && !q->undef) nefn(q, f, NTOP(q));
+}
+/* an atom and its ² ³ ⁻¹, which go before ^: 2^3² is 2^9 */
+static void nesq(ne_t *q)
+{
+    neatom(q);
+    while (!q->bad) {
+        uint8_t c = NPK(q);
+        nv_t *a = NTOP(q), *b;
+        if (c != 0x0D && c != 0x0F && c != 0x0C) break;
+        if (!(b = nepush(q, 1))) return;
+        if (c == 0x0C) { nediv(q, b, a); *a = *b; }
+        else { *b = *a; nemul(a, b); if (c == 0x0F) nemul(a, b); }
+        q->sp--;
+        q->i++;
+    }
+}
+static void nepost(ne_t *q)
+{
+    nesq(q);
+    while (!q->bad && NPK(q) == 0xF0) {
+        uint8_t neg;
+        q->i++;
+        if ((neg = NPK(q) == T_NEG)) q->i++;
+        nesq(q);
+        if (q->bad) return;
+        if (neg) nneg(&NTOP(q)->v);
+        nepow(q, NSEC(q), NTOP(q)); q->sp--;
+    }
+}
+static void neunary(ne_t *q)
+{
+    if (NPK(q) != T_NEG) { nepost(q); return; }
+    q->i++;
+    if (++q->depth > 5) { q->bad = 1; return; }
+    neunary(q);
+    q->depth--;
+    if (!q->bad) nneg(&NTOP(q)->v);
+}
+static void neterm(ne_t *q)
+{
+    neunary(q);
+    while (!q->bad) {
+        uint8_t c = NPK(q);
+        if (c == 0x82 || c == 0x83) { q->i++; neunary(q); }
+        else if (!c || c == 0x70 || c == 0x71 || c == T_RPAR || c == T_EQ || c == T_COMMA) break;
+        else nepost(q);
+        if (q->bad) return;
+        if (c == 0x83) nediv(q, NSEC(q), NTOP(q)); else nemul(NSEC(q), NTOP(q));
+        q->sp--;
+    }
+}
+static void nesum(ne_t *q)
+{
+    uint8_t c;
+    neterm(q);
+    while (!q->bad && ((c = NPK(q)) == 0x70 || c == 0x71)) {
+        q->i++;
+        neterm(q);
+        if (q->bad) return;
+        if (c == 0x71) nneg(&NTOP(q)->v);
+        fadd(&NSEC(q)->v, &NSEC(q)->v, &NTOP(q)->v); fadd(&NSEC(q)->e, &NSEC(q)->e, &NTOP(q)->e);
+        q->sp--;
+        nround_err(NTOP(q));
+    }
+}
+
+/* f(x): 1 its sign is certain (or exactly 0), 0 it is not (undefined, noise); q->bad: cannot read */
+NOINLINE static int nf(ne_t *q, const fp_t *x, fp_t *v)
+{
+    nv_t *a;
+    q->vx = *x; q->i = 0; q->undef = q->depth = q->sp = 0;
+    nesum(q);
+    if (!q->bad && NPK(q) == T_EQ) {
+        q->i++; nesum(q);
+        if (!q->bad) {
+            nsub(&NSEC(q)->v, &NSEC(q)->v, &NTOP(q)->v); fadd(&NSEC(q)->e, &NSEC(q)->e, &NTOP(q)->e);
+            q->sp--;
+            nround_err(NTOP(q));
+        }
+    }
+    if (q->i != q->len) q->bad = 1;
+    if (q->bad) return 0;
+    a = NTOP(q);
+    *v = a->v;
+    return !q->undef && (nagt(&a->v, &a->e) || (!a->v.m && !a->e.m));
+}
+
+NOINLINE static uint8_t nscan(ne_t *q)
+{
+    fp_t m, fm, t;
+    unsigned k;
+    uint8_t have[2], side = 2, j;
+#define g   (q->g)
+#define h   (q->h)
+#define x   (q->x)
+#define f   (q->f)
+#define lx  (q->lx)
+#define lf  (q->lf)
+#define top (q->top)
+    /* outward from the guess, both sides in turn, steps 1/8 then growing by 1/4, to ±100 */
+    have[0] = have[1] = nf(q, &g, &m);
+    lx[0] = lx[1] = g; lf[0] = lf[1] = m;
+    if (q->bad) return 0;
+    if (have[0] && !m.m) { x[0] = g; return 2; }
+    for (fset(&h, 1, 0), nhalf(&h, 3), k = 0; side == 2; k++) {
+        if (nagti(&h, 130)) return 0;
+        for (j = 0; j < 2 && side == 2; j++) {
+            if (j) nsub(&x[0], &g, &h); else fadd(&x[0], &g, &h);
+            if (!nf(q, &x[0], &fm)) { if (q->bad) return 0; if (q->undef) have[j] = 0; continue; }     /* noise: bracket across it */
+            if (!fm.m) return 2;
+            if (have[j] && (fm.m < 0) != (lf[j].m < 0)) { side = j; f[1] = fm; }
+            else { lx[j] = x[0]; lf[j] = fm; have[j] = 1; }
+        }
+        if (k < 15) { fset(&t, 1, 0); nhalf(&t, 3); } else { t = h; nhalf(&t, 2); }
+        fadd(&h, &h, &t);
+    }
+    x[1] = x[0]; x[0] = lx[side]; f[0] = lf[side];
+    top = f[0]; nabs(&top);
+    t = f[1]; nabs(&t);
+    if (!ngt(&top, &t)) top = t;
+    return 1;
+#undef g
+#undef h
+#undef x
+#undef f
+#undef lx
+#undef lf
+#undef top
+}
+
+NOINLINE static uint8_t nrefine(ne_t *q)
+{
+    fp_t m, fm, w, t;
+    uint8_t side, ev, j;
+#define x   (q->x)
+#define f   (q->f)
+#define top (q->top)
+#define tol (q->tol)
+    /* false position (Illinois), never closer to an end than tol */
+    for (side = 2, ev = 0; ev < 80; ev++) {
+        nsub(&w, &x[1], &x[0]);
+        tol = x[0]; nabs(&tol); nhalf(&tol, 44); fset(&t, 1, -60); fadd(&tol, &tol, &t);
+        t = tol; nhalf(&t, -2);
+        if (!nagt(&w, &t)) break;
+        nsub(&t, &f[1], &f[0]); fdiv(&t, &w, &t); fmul(&t, &f[1], &t); nsub(&m, &x[1], &t);
+        nsub(&t, &m, &x[0]);
+        if (!nagt(&t, &tol)) {
+            t = tol; if (w.m < 0) nneg(&t);
+            fadd(&m, &x[0], &t);
+        } else {
+            nsub(&t, &x[1], &m);
+            if (!nagt(&t, &tol)) { t = tol; if (w.m < 0) nneg(&t); nsub(&m, &x[1], &t); }
+        }
+        if ((ev & 7) == 7) { fadd(&m, &x[0], &x[1]); nhalf(&m, 1); }
+        if (!nf(q, &m, &fm)) {                  /* too close to tell: its neighbours must */
+            if (q->undef) return 0;
+            nhalf(&tol, -8); nsub(&x[0], &m, &tol); fadd(&x[1], &m, &tol);
+            if (!nf(q, &x[0], &f[0]) || !nf(q, &x[1], &f[1]) || (f[0].m < 0) == (f[1].m < 0)) return 0;
+            break;
+        }
+        if (!fm.m) { x[0] = m; return 2; }
+        j = (fm.m < 0) == (f[1].m < 0);         /* the end m replaces */
+        x[j] = m; f[j] = fm;
+        if (side == j) nhalf(&f[j ^ 1], 1);
+        side = j;
+    }
+    /* a root, not a pole or a jump: f has all but vanished at both ends */
+    for (j = 0; j < 2; j++) {
+        if (!nf(q, &x[j], &f[j])) return 0;
+        t = top; nhalf(&t, 24);
+        if (nagt(&f[j], &t)) return 0;
+    }
+    return 1;
+#undef x
+#undef f
+#undef top
+#undef tol
+}
+
+NOINLINE static uint8_t nsolve(const uint8_t *in, unsigned len, uint8_t *out, uint8_t mode, void *work)
+{
+    ne_t *q = (ne_t *)work;
+    fp_t a;
+    unsigned i, k, c1 = 0, c2 = 0;
+    uint8_t depth = 0, n, n2, d, j;
+
+#define g   (q->g)
+#define h   (q->h)
+#define x   (q->x)
+#define f   (q->f)
+#define lx  (q->lx)
+#define lf  (q->lf)
+#define top (q->top)
+#define tol (q->tol)
+#define t2  (q->t2)
+    for (i = 0; i < len; i++) {                 /* the commas outside brackets */
+        uint8_t c = in[i];
+        if (mode & MODE_DEG && (c == T_SIN || c == 0xC4 || c == T_TAN || c == T_ATAN))
+            return error(out, "MODE", "USE RADIAN", "");
+        if (c == T_BB || c == T_EXT) i++;
+        else if (c == T_LPAR || c == T_SIN || c == 0xC4 || c == T_TAN || c == T_ATAN || c == T_LN ||
+                 c == T_LOG || c == T_SQRT || c == T_ABS || c == T_EXP) depth++;
+        else if (c == T_RPAR) { if (depth) depth--; else if (i != len - 1) goto syn; }
+        else if (c == T_COMMA && !depth) { if (!c1) c1 = i; else if (!c2) c2 = i; else goto syn; }
+    }
+    if (len && in[len - 1] == T_RPAR && !depth) len--;
+    if (!c1 || c1 + 1 >= len || !is_var(in[c1 + 1]) || (c2 ? c2 != c1 + 2 : len != c1 + 2)) goto syn;
+    q->var = in[c1 + 1]; q->bad = 0;
+    fset(&g, 0, 0);
+    if (c2) {                                   /* the guess: any value without V */
+        q->in = in + c2 + 1; q->len = len - c2 - 1; q->var = 0;
+        if (!nf(q, &g, &g) || nagti(&g, 1000000)) goto lim;
+        q->var = in[c1 + 1];
+    }
+    q->in = in; q->len = c1;
+
+    k = nscan(q);
+    if (!k) goto lim;
+    if (k == 2) goto exact;
+    k = nrefine(q);
+    if (!k) goto lim;
+    if (k == 2) goto exact;
+    for (d = 10; d > 3; d--) {
+        if ((x[0].m < 0) != (x[1].m < 0)) goto lim;
+        a = x[0]; nabs(&a); n = putfp(out, 0, a, d);
+        a = x[1]; nabs(&a); n2 = putfp(t2, 0, a, d);
+        for (j = 0; j < n && out[j] == t2[j]; j++) ;
+        if (n && n == n2 && j == n) goto put;
+    }
+    goto lim;
+exact:
+    d = 10;
+put:
+    if (nagti(&x[0], 100000000)) goto lim;
+    a = x[0]; nabs(&a);
+    if (!(n = putfp(t2, 0, a, d))) goto lim;
+    k = 0;
+    out[k++] = q->var; out[k++] = T_EQ;
+    if (x[0].m < 0) out[k++] = T_NEG;
+    for (j = 0; j < n; j++) out[k++] = t2[j];
+    return (uint8_t)k;
+syn:
+    return error(out, "SYNTAX", "NSOLVE", "(EQ,X)");
+lim:
+    return error(out, "SYMCE LIMIT", "NSOLVE", "");
+}
+#undef g
+#undef h
+#undef x
+#undef f
+#undef lx
+#undef lf
+#undef top
+#undef tol
+#undef t2
 
 /* ---- Convert Expression and Trigonometry: TOLN .. TCOLLECT ----
    Each value of a function is a kernel, a variable of its own to the
@@ -2444,17 +3001,18 @@ static rat_t *keep(ps_t *s, const rat_t *r)
     return k;
 }
 
-/* The kernel f of a (kept here) and b (kept already): its nibble, found or
-   added after the others; 0xFF when there is no nibble left */
+/* The kernel f of a (kept here) and b (kept already): its nibble, found, or
+   put in an empty slot or after the others; 0xFF when there is no nibble left */
 static uint8_t kern(ps_t *s, uint8_t f, rat_t *a, rat_t *b)
 {
     uint8_t k;
     if (a && !(a = keep(s, a))) return 0xFF;
     for (k = 0; k < s->nk && (s->kf[k] != f || s->ka[k] != a || s->kb[k] != b); k++) ;
     if (k == s->nk) {
+        for (k = 0; k < s->nk && s->kf[k]; k++) ;   /* a slot kfree() emptied */
         if (s->nv + k >= NV) return 0xFF;
         s->kf[k] = f; s->ka[k] = a; s->kb[k] = b;
-        s->nk++;
+        if (k == s->nk) s->nk++;
     }
     return KN(s, k);
 }
@@ -2734,7 +3292,7 @@ static const int8_t sr_[13] = { 1, 1, 1, 2, 3, 1, 1, 1, 3, 2, 1, 1, 1 };
 /* out = h(a) when a is an exact value: sin cos tan of a rational times π
    in sixths and quarters, sin⁻¹ and tan⁻¹ of the matching 1/2 √2/2 √3/2 1
    √3/3 √3 (a > 0, apply() takes the sign), ln of e^k. 1 when done, 0 when
-   not: it stays a kernel. */
+   not: it stays a kernel; 2 at tan's pole, refused. */
 NOINLINE static int exact(ps_t *s, rat_t *out, uint8_t h, const rat_t *a)
 {
     const term_t *x = a->n.t;
@@ -2759,12 +3317,26 @@ NOINLINE static int exact(ps_t *s, rat_t *out, uint8_t h, const rat_t *a)
         m = (uint8_t)((n + 6) % 24);            /* cos(n) = sin(n + 6) */
         r1 = n > 12; r2 = m > 12;               /* signs */
         n = r1 ? 24 - n : n; m = r2 ? 24 - m : m;
+        if (n & 1 && n % 3) {                   /* 15°: (√6∓√2)/4, the tan 2∓√3 */
+            term_t t = { 1, 4, 0, 6 };
+            poly_t *o = &out->n;
+            k = h == K_SIN ? n : m;
+            k = k == 5 || k == 7;               /* the larger of the two */
+            u = h == K_SIN ? r1 : h == K_COS ? r2 : r1 ^ r2;
+            rconst(out, 0);
+            if (h == K_TAN) { k = n == 5 || n == 7; t.num = 2; t.den = 1; t.rad = 1; }
+            if (u) t.num = -t.num;
+            if (!addterm(o, &t)) return 0;
+            if (h == K_TAN) { t.num = u ? -1 : 1; t.rad = 3; if (!k) t.num = -t.num; }
+            else { t.rad = 2; if (!k) t.num = -t.num; }
+            return addterm(o, &t);
+        }
         n1 = sn_[n]; d1 = sd_[n]; n2 = sn_[m]; d2 = sd_[m];
         if (!d1 || !d2) return 0;
         if (h == K_SIN) { num = n1; den = d1; k = sr_[n]; u = r1; }
         else if (h == K_COS) { num = n2; den = d2; k = sr_[m]; u = r2; }
         else {
-            if (!n2) return 0;                  /* tan(π/2) */
+            if (!n2) return 2;                  /* tan(π/2) */
             u = r1 ^ r2;
             num = n1 * d2; den = n2 * d1; k = 1;
             if (n1 && sr_[n] != sr_[m]) {       /* only √3 against 1 */
@@ -2827,7 +3399,7 @@ NOINLINE static int fncall(ps_t *s, rat_t *out, uint8_t h)
 NOINLINE static int apply(ps_t *s, rat_t *out, uint8_t h, rat_t *a, rat_t *b, rat_t *c)
 {
     rat_t *t;
-    uint8_t neg = 0;
+    uint8_t neg = 0, e;
     int ok = 1;
     if (h <= K_EXP && haskern(s, a, h <= K_TAN) && !(s->kn & KX_NEST)) return 0;
     if (h >= K_ASIN) {                          /* DERIV: sin⁻¹(u) cos⁻¹(u) tan⁻¹(u), left as they are */
@@ -2838,7 +3410,7 @@ NOINLINE static int apply(ps_t *s, rat_t *out, uint8_t h, rat_t *a, rat_t *b, ra
     } else if (h <= K_TAN) {
         if (a->n.n && lead(&a->n)->num < 0) { pneg(&a->n); neg = h != K_COS; }
         if (!a->n.n) rconst(out, h == K_COS);
-        else if (exact(s, out, h, a)) ;
+        else if ((e = (uint8_t)exact(s, out, h, a)) != 0) ok = e == 1;
         else if (s->fn == C_TEXPAND && !s->noexp) ok = texpand(s, out, h, a);
         else if (h == K_TAN && s->fn > C_TEXPAND) {         /* sin(u)/cos(u) */
             if (!kvar(s, out, K_SIN, a, 0) || !kvar(s, b, K_COS, a, 0)) return 0;
@@ -2849,7 +3421,12 @@ NOINLINE static int apply(ps_t *s, rat_t *out, uint8_t h, rat_t *a, rat_t *b, ra
         else ok = isnum(a, 1) ? kvar(s, out, K_E, 0, 0) : kvar(s, out, K_EXP, a, 0);
     } else if (h == K_LABS) {                   /* ln|u|: calc() and TOLN only */
         if (s->fn != C_TOLN || (ok = nsign(a)) == 0 || ok == 2) return 0;
-        if (ok == 3 && a->n.n == 1 && a->n.t[0].num > 0 && a->d.n == 1 && a->d.t[0].num > 0 && !kdepx(s, a)) ok = 1;      /* π, e², 2π: positive */
+        if (ok == 3 && a->n.n == 1 && a->n.t[0].num > 0 && a->d.n == 1 && a->d.t[0].num > 0 && !kdepx(s, a)) {      /* π, e², 2π, X²: positive; X is not */
+            unsigned odd = (a->n.t[0].mono | a->d.t[0].mono) & 0x111111u;
+            uint8_t k;
+            for (k = 0; k < s->nk; k++) if (s->kf[k] == K_PI || s->kf[k] == K_E) odd &= ~(15u << 4 * KN(s, k));
+            if (!odd) ok = 1;
+        }
         if (ok == 3 && haskern(s, a, 0)) return 0;
         if (ok < 0 || (ok == 3 && lead(&a->n)->num < 0)) pneg(&a->n);     /* |-u| = |u| */
         return ok == 3 ? kvar(s, out, K_LABS, a, 0) : mklog(s, out, a, 0);
@@ -3385,14 +3962,44 @@ static int dep(const ps_t *s, const rat_t *r, uint8_t j)
     return 0;
 }
 
+/* the nibbles r's terms use, under a root too */
+static uint8_t nibs(const rat_t *r)
+{
+    const term_t *x;
+    unsigned m = 0;
+    uint32_t v = 0;
+    uint8_t i;
+    for (x = r->n.t; x < r->n.t + r->n.n; x++) { m |= x->mono; v |= x->rad; }
+    for (x = r->d.t; x < r->d.t + r->d.n; x++) { m |= x->mono; v |= x->rad; }
+    for (i = 0; i < NV; i++) if (m >> 4 * i & 15) v |= (uint32_t)1 << (RVAR + i);
+    return v >> RVAR & ((1u << NV) - 1);
+}
+
+/* empties the slot of each kernel that none of p, q, r, t holds, directly or in a held kernel's argument */
+NOINLINE static void kfree(ps_t *s, const rat_t *p, const rat_t *q, const rat_t *r, const rat_t *t)
+{
+    uint8_t m = nibs(p) | nibs(q) | nibs(r) | nibs(t), o, k;
+    do {
+        for (o = m, k = 0; k < s->nk; k++)
+            if (m >> KN(s, k) & 1) {
+                if (s->ka[k]) m |= nibs(s->ka[k]);
+                if (s->kb[k]) m |= nibs(s->kb[k]);
+            }
+    } while (m != o);
+    for (k = 0; k < s->nk; k++)
+        if (!(m >> KN(s, k) & 1)) { s->kf[k] = 0; s->ka[k] = s->kb[k] = 0; }
+}
+
 /* r at V = v, V's kernels too: sin(X) at 0 is 0, e^(X) at 1 is e. subst()'s
    1, 2, 0; ln of a number <= 0 is 2. */
 static int evalat(ps_t *s, rat_t *r, uint8_t j, const rat_t *v)
 {
     rat_t *a = get(s), *b = get(s), *f = get(s);
     uint8_t k, g, nk = s->nk, m = 0;
+    const rat_t *gc = s->gc;
     int ok;
     if (!f) return 0;
+    s->gc = 0;                                  /* r is not all that is held below */
     /* D at v on its own first: X/tan(X) at 0 is 0/0, not 0/tan(0) */
     if (!isconst(&r->d)) {
         a->n = r->d;
@@ -3407,13 +4014,13 @@ static int evalat(ps_t *s, rat_t *r, uint8_t j, const rat_t *v)
     for (k = 0; k < nk; k++) {
         g = KN(s, k);
         if (!(m >> k & 1) || !kdep(s, k, j)) continue;
-        *a = *s->ka[k];
-        if ((ok = subst(s, a, j, v)) != 1) return ok;
+        *a = *s->ka[k];                         /* sin(X) in e^(sin(X)) has V too */
+        if ((ok = haskern(s, a, 0) ? evalat(s, a, j, v) : subst(s, a, j, v)) != 1) return ok;
         if (s->kf[k] == K_POW || s->kf[k] == K_FACT) {      /* 2^X at a whole number, X! at 0..9; else left */
             int32_t e = 0;
             if (s->kf[k] == K_POW) {
                 *b = *s->kb[k];
-                if ((ok = subst(s, b, j, v)) != 1) return ok;
+                if ((ok = haskern(s, b, 0) ? evalat(s, b, j, v) : subst(s, b, j, v)) != 1) return ok;
             } else { *b = *a; rconst(a, 1); }
             if (!intval(b, &e) || e < -MAXPOW || e > MAXPOW) return 0;
             if (s->kf[k] == K_FACT) {
@@ -3427,10 +4034,26 @@ static int evalat(ps_t *s, rat_t *r, uint8_t j, const rat_t *v)
             if ((ok = subst(s, r, g, f)) != 1) return ok;
             continue;
         }
+        /* ln( and √( of sin(4): pos() takes any kernel for positive */
+        if ((s->kf[k] == K_LOG || s->kf[k] == K_ROOT) && a->n.n && haskern(s, a, 0)) {
+            int sg = ksign(s, a);
+            if (sg < 0) return 2;
+            if (!sg) return 0;
+        }
         if ((s->kf[k] == K_LOG && !pos(a)) || (s->kf[k] == K_LABS && !a->n.n)) return 2;
+        if (gc) {                               /* this one's argument is in a now: unless another holds it, let go */
+            uint8_t h;
+            for (h = k + 1; h < nk && (!(m >> h & 1) || nibs(r) >> KN(s, h) & 1); h++) ;
+            if (h >= nk) {                      /* else one that left r with V: 0ln(0), its domain is still to check */
+                for (h = 0; h < s->nk && !(s->ka[h] && nibs(s->ka[h]) >> g & 1); h++) ;
+                if (h == s->nk) s->ka[k] = 0;
+                kfree(s, r, gc, a, v);
+            }
+        }
         if (!apply(s, f, s->kf[k], a, b, 0)) return 0;
         if ((ok = subst(s, r, g, f)) != 1) return ok;
     }
+    if (dep(s, r, j) && !dep(s, v, j)) return 0;    /* V left in it is no value: F(b)-F(a) would cancel */
     s->top -= 3;
     return 1;
 }
@@ -3595,6 +4218,51 @@ static int nsignk(const ps_t *s, const rat_t *r)
     }
     if (r->d.t[0].num < 0) v = -v;
     return v > err ? 1 : v < -err ? -1 : 2;
+}
+
+/* The sign of a number with functions in it, proved: each term's from its
+   kernels', all terms alike. sin, cos and ln only of a rational. 1, -1, or 0
+   when that cannot be told; 1 with a variable in it, as pos() takes it. */
+NOINLINE static int ksign(const ps_t *s, const rat_t *r)
+{
+    const term_t *x, *q;
+    unsigned m;
+    int64_t n, d;
+    uint8_t k, e;
+    int v = nsign(r), sg, all = 0;
+    for (x = r->n.t; x < r->n.t + r->n.n; x++) if (x->mono >> 4 * (NV - s->nv)) return 1;
+    if (v == 3) v = nsignk(s, r);
+    if (v == 1 || v == -1) return v;
+    if (!isconst(&r->d) || r->d.t[0].rad != 1) return 0;
+    for (x = r->n.t; x < r->n.t + r->n.n; x++) {
+        if (x->rad & ~RNUM) return 0;
+        sg = (x->num < 0) == (r->d.t[0].num < 0) ? 1 : -1;
+        m = x->mono;
+        for (k = 0; k < s->nk; k++) {
+            e = (uint8_t)(m >> 4 * KN(s, k) & 15);
+            if (!e) continue;
+            m &= ~(15u << 4 * KN(s, k));
+            if (s->kf[k] == K_PI || s->kf[k] == K_E || s->kf[k] == K_EXP) continue;
+            if (!s->ka[k] || s->kb[k] || s->ka[k]->n.n != 1 || !isconst(&s->ka[k]->d)) return 0;
+            q = s->ka[k]->n.t;
+            if (q->mono || q->rad != 1) return 0;
+            n = q->num < 0 ? -(int64_t)q->num : q->num;
+            d = q->den;
+            v = 0;
+            if (s->kf[k] == K_SIN) {            /* |u| <= 3 < π; 3.2 .. 6.2 is past it */
+                if (n <= 3 * d) v = 1; else if (5 * n >= 16 * d && 5 * n <= 31 * d) v = -1;
+                if (q->num < 0) v = -v;
+            } else if (s->kf[k] == K_COS) {     /* 1.5 < π/2 < 1.6, 4.7 < 3π/2 */
+                if (2 * n <= 3 * d) v = 1; else if (5 * n >= 8 * d && 10 * n <= 47 * d) v = -1;
+            } else if (s->kf[k] == K_LOG && q->num > 0)
+                v = n > d ? 1 : n < d ? -1 : 0;
+            if (!v) return 0;
+            if (e & 1) sg *= v;
+        }
+        if (m || (all && sg != all)) return 0;
+        all = sg;
+    }
+    return all;
 }
 
 /* nsign(a - b) */
@@ -3776,14 +4444,20 @@ static int tfirst(ps_t *s, rat_t *c, const poly_t *P, uint8_t j, const rat_t *a,
     return 1;
 }
 
-/* F = F(b) - F(a): evalat()'s 1, 2, 0 */
-static int defint(ps_t *s, rat_t *F, uint8_t j, const rat_t *a, const rat_t *b)
+/* F = F(b) - F(a): evalat()'s 1, 2, 0. gc: nothing but F, a, b is held,
+   so sin(u), e^(u) left over from integrating give their slots to sin(1) */
+static int defint(ps_t *s, rat_t *F, uint8_t j, const rat_t *a, const rat_t *b, uint8_t gc)
 {
     rat_t *x = get(s);
     int v;
     if (!x) return 0;
     *x = *F;
-    if ((v = evalat(s, x, j, a)) != 1 || (v = evalat(s, F, j, b)) != 1) return v;
+    if (gc) kfree(s, F, F, a, b);
+    if ((v = evalat(s, x, j, a)) != 1) return v;
+    s->gc = gc ? x : 0;
+    v = evalat(s, F, j, b);
+    s->gc = 0;
+    if (v != 1) return v;
     pneg(&x->n);
     if (!raddinto(s, F, x)) return 0;
     s->top--;
@@ -3997,7 +4671,7 @@ enum { SR_SUB, SR_ADD, SR_DIV, SR_MUL, SR_EACH, SR_POW, SR_CHAIN, SR_PROD, SR_SU
        SR_CYIS, SR_CYIC, SR_CYIT, SR_CYAS, SR_CYAC, SR_CYPER, SR_CYX, SR_CYRNG, SR_CYBND, SR_CYLET, SR_CYBACK, SR_CYSUM,
        /* calcgap */ SR_KASIN, SR_KACOS, SR_KATAN, SR_KPOWC, SR_KPOWB, SR_KPOWL, SR_IATAN, SR_IASIN,
        /* gaplim */ SR_LCJ, SR_LABS, SR_LSIN, SR_LGROW, SR_LGZ, SR_LGE, SR_LGI, SR_LSQ, SR_LOSC, SR_LPOW, SR_LP1, SR_LEXP, SR_LANS, SR_SGEO, SR_SGSUM, SR_SGINF, SR_SPS, SR_SPF, SR_STEL,
-       /* gaps-de */ SR_DLP, SR_DLM, SR_DLX, SR_DLI, SR_DSX, SR_DSI
+       /* gaps-de */ SR_DLP, SR_DLM, SR_DLX, SR_DLI, SR_DSX, SR_DSI, SR_ROK, SR_ITAN, SR_ICOT, SR_IBACK, SR_ISOLVE, SR_LFLIP, SR_BAR0, SR_QLET, SR_QINT, SR_QANT, SR_QBACK, SR_QSPLIT, SR_QLN, SR_SEXP, SR_ILNP, SR_CEACH, SR_CAND, SR_COR, SR_BIQ, SR_FMT
        /* end stepscalc */ };
 static void stepa(ps_t *s, uint16_t rule, rat_t *par, rat_t *a, rat_t *b);
 static void stept(ps_t *s, uint16_t rule, const uint8_t *pt, uint8_t pn, const uint8_t *et, uint8_t en);
@@ -4009,13 +4683,16 @@ static void stept(ps_t *s, uint16_t rule, const uint8_t *pt, uint8_t pn, const u
    G̃ = ∫G - (∫G)(r). Products of sin and cos go linear first (TCOLLECT),
    when lk. 1; 2 a pole between lo and hi; 0 when not so. p is used up;
    pfrac()'s rp. */
+NOINLINE static int lnpow(ps_t *s, rat_t *out, rat_t *t, rat_t *u, const poly_t *g, const poly_t *d, uint8_t j,
+                          uint8_t k, uint8_t m);
+
 NOINLINE static int integ(ps_t *s, rat_t *out, rat_t *p, uint8_t j, const rat_t *lo, const rat_t *hi, uint8_t lk,
                           rat_t *rp)
 {
     rat_t *g, *u, *t;
     unsigned vk = vkern(s, j), km;
     term_t a, ro;
-    uint8_t i, k, kk = 0, f, ex, e, sn, cn;
+    uint8_t i, k, kk = 0, f, ex, e, sn, cn, m = 1;
     int v;
     if (vdeg(&p->d, j) || used(&p->d, vk)) {
         if (p->d.n == 1 && !(p->d.t[0].mono & ~(15u << 4 * j)) && vdeg(&p->n, j) == 0xFF && !used(&p->n, vk)) {
@@ -4071,8 +4748,8 @@ NOINLINE static int integ(ps_t *s, rat_t *out, rat_t *p, uint8_t j, const rat_t 
             if (s->kf[k] == K_EXP) {            /* e^'s: at the rate Σ eₖaₖ */
                 ex = 1;
                 if (!radd(&ro, e * a.num, a.den)) return 0;
-            } else if (f || km != 1u << 4 * KN(s, k)) return 0;
-            else { f = s->kf[k]; kk = k; }
+            } else if (f || km != (unsigned)e << 4 * KN(s, k) || (e > 1 && s->kf[k] != K_LOG && s->kf[k] != K_LABS)) return 0;
+            else { f = s->kf[k]; kk = k; m = e; }
         }
         if (f ? ex : !ro.num) return 0;
         if (!f) {
@@ -4081,6 +4758,9 @@ NOINLINE static int integ(ps_t *s, rat_t *out, rat_t *p, uint8_t j, const rat_t 
             sn = kern(s, K_SIN, s->ka[kk], 0);
             cn = kern(s, K_COS, s->ka[kk], 0);
             if (sn == 0xFF || cn == 0xFF || !tabular(s, &out->n, &g->n, 0, f, sn, cn, &a, j)) return 0;
+        } else if ((f == K_LOG || f == K_LABS) && m > 1) {
+            if (m == 2 && !vdeg(&g->n, j)) return 0;    /* ln²: its closed form, with steps */
+            if (!lnpow(s, out, t, u, &g->n, &p->d, j, kk, m)) return 0;
         } else if (f == K_LOG || f == K_LABS) {
             t->n.n = 0;
             if (!ipoly(&t->n, &g->n, j, 0) || !root(s, u, &s->ka[kk]->n, j)) return 0;
@@ -4117,6 +4797,9 @@ NOINLINE static void linf(ps_t *s, const rat_t *p, uint8_t j, int8_t e, rat_t *c
 
 /* The work of clim(): 1 the value in p[1], 5 the same to be answered term by term, 2 +INFINITY, 3 -INFINITY,
    4 UNDEFINED, 0 not so. dir is the side's sign (0 both). */
+static int nsg(const ps_t *s, const rat_t *r);
+NOINLINE static int uodd(ps_t *s, rat_t *out, const rat_t *p, uint8_t j);
+
 NOINLINE static uint8_t lcore(ps_t *s, uint8_t cmd, rat_t *p, uint8_t j, rat_t *a, int dir, int8_t inf, const rat_t *raw)
 {
     rat_t *c = p + 1, *d = p + 2;
@@ -4162,7 +4845,7 @@ NOINLINE static uint8_t lcore(ps_t *s, uint8_t cmd, rat_t *p, uint8_t j, rat_t *
     if (vn > vd) rconst(c, 0);                  /* N vanishes faster */
     else if (vn == vd) { if (!rmulinto(s, c, d, 1)) return 0; }
     else {
-        if ((v = nsign(c)) > 1 || (sg = nsign(d)) > 1) return 0;
+        if ((v = nsg(s, c)) > 1 || (sg = nsg(s, d)) > 1) return 0;   /* π in them: sin/(πcos) */
         sg *= v;
         if ((vd - vn) & 1) {
             if (!dir) return 4;
@@ -4221,6 +4904,37 @@ NOINLINE static uint8_t arfin(ps_t *s, rat_t *r, uint8_t *out, rat_t *q, rat_t *
     return n;
 }
 #endif
+
+/* ∫c·Vⁿ·ln(αV)^m dV, by parts m times: Vⁿ⁺¹/(n+1) Σ (-1)^i m!/(m-i)!/(n+1)^i ln^(m-i). g: the c·Vⁿ's, added
+   into out; t, u: scratch for the steps' lines */
+NOINLINE static int lnpow(ps_t *s, rat_t *out, rat_t *t, rat_t *u, const poly_t *g, const poly_t *d, uint8_t j,
+                          uint8_t k, uint8_t m)
+{
+    const rat_t *w = s->ka[k];
+    uint8_t i, h, q, n, kn = KN(s, k);
+    term_t x, b, c;
+    int32_t f = 1;
+    if (m > 4 || (s->kf[k] == K_LOG && s->kb[k]) || w->n.n != 1 || w->n.t[0].mono != 1u << 4 * j || !isconst(&w->d))
+        return 0;
+    for (i = 0; i <= m; i++) {
+        t->n.n = 0; t->d = *d;
+        for (h = 0; h < g->n; h++) {
+            n = g->t[h].mono >> 4 * j & 15;
+            if (n > 8) return 0;
+            c = fri(i & 1 ? -f : f);
+            b = fri(n + 1);
+            for (q = 0; q <= i; q++) if (!frd(&c, &c, &b)) return 0;
+            if (!frm(&x, &g->t[h], &c)) return 0;
+            x.mono = g->t[h].mono + (1u << 4 * j) + ((unsigned)(m - i) << 4 * kn);
+            if (!addterm(&out->n, &x) || !addterm(&t->n, &x)) return 0;
+        }
+        rconst(u, 1);
+        u->n.t[0].mono = (unsigned)(m - i) << 4 * kn;
+        stf(s, s->var[NV - 1 - j], SR_ILNP, "$", "$", u, t);
+        f *= m - i;
+    }
+    return 1;
+}
 
 /* SERIES(f,V,order[,a]): with W = V-a, f = N/D = W^-vd·N/D̃, D̃ = D/W^vd;
    N and D̃ as Taylor polynomials to W^(order+vd), then N/D̃ by ascending
@@ -4346,6 +5060,47 @@ done:
     return n;
 }
 
+/* SUM(c·A^V/V!, V, a, ∞), maybe times V, A a number (1 too), c free of V, a from 0 to 9: c·A^m(e^A less
+   the terms before a - m), m the V on top */
+NOINLINE static uint8_t sfact(ps_t *s, uint8_t *out, const char *name, rat_t *p, uint8_t j, rat_t *a)
+{
+    uint8_t top = s->top, v = s->var[NV - 1 - j], k, g, i, m, n = 0;
+    rat_t *t = p + 1, *w = p + 2, *u = p + 3, *c = get(s), *ro = get(s), *f = get(s);
+    term_t q;
+    int32_t l;
+    for (k = 0; k < s->nk && !(s->kf[k] == K_FACT && isvar(s->ka[k], j)); k++) ;
+    if (!f || k == s->nk || !intval(a, &l) || l < 0 || l > 9 || !p->n.n) goto done;
+    g = KN(s, k);
+    *f = *p;                                                        /* p kept: srat() looks at it next */
+    p = f;
+    for (i = 0; i < p->d.n; i++) if ((p->d.t[i].mono >> 4 * g & 15) != 1) goto done;
+    if (vdeg(&p->n, g)) goto done;
+    divmono(&p->d, 1u << 4 * g);
+    m = p->n.t[0].mono >> 4 * j & 15;
+    for (i = 0; i < p->n.n; i++) if ((p->n.t[i].mono >> 4 * j & 15) != m) goto done;
+    if (m > 1) goto done;
+    if (m) divmono(&p->n, 1u << 4 * j);
+    if (!dep(s, p, j)) { *c = *p; rconst(ro, 1); }
+    else if (!geof(s, p, j, c, ro)) goto done;
+    if (!isconst(&ro->n) || !isconst(&ro->d) || !ro->n.n) goto done;
+    *w = *ro;
+    if (!apply(s, u, K_EXP, w, t, 0)) goto done;                    /* e^A */
+    rconst(t, 1);                                                   /* A^i/i! */
+    for (i = 0; i + m < l; i++) {
+        q.num = -1; q.den = 1; q.mono = 0; q.rad = 1;
+        *w = *t;
+        if (!scale(&w->n, &q) || !raddinto(s, u, w)) goto done;
+        q.num = 1; q.den = i + 1;
+        if (!rmulinto(s, t, ro, 0) || !scale(&t->n, &q)) goto done;
+    }
+    if ((m && !rmulinto(s, u, ro, 0)) || !rmulinto(s, u, c, 0)) goto done;
+    stf(s, v, SR_SEXP, 0, "$", u);
+    n = result(s, u, out, w, 0);
+done:
+    s->top = top;
+    return n;
+}
+
 /* SUM(N/D, V, a, ∞), N and D polynomials in V alone, a whole. Terms that fall no faster than 1/V grow (±INFINITY).
    N a number and D = d·Vᵐ, m even to 10: N/d(ζ(m) less the terms before a), ζ(m) = q·πᵐ. Else D with only whole
    simple roots r: N/D = Σ A/(V - r), A = N(r)/D′(r), and the sum telescopes to -Σ A·H(a-r-1), H the harmonic sums */
@@ -4432,7 +5187,7 @@ NOINLINE static uint8_t csum(ps_t *s, uint8_t cmd, const char *name, uint8_t *ou
     uint8_t i, top = s->top, nk = s->nk, lim = s->lim, lg = 0;
     int v = 0;
     if (!g) return 0;
-    if (inf) return sgeo(s, out, name, p, j, a, b, 1) ?: srat(s, out, name, p, j, a);
+    if (inf) return sgeo(s, out, name, p, j, a, b, 1) ?: (inf > 0 ? sfact(s, out, name, p, j, a) : 0) ?: srat(s, out, name, p, j, a);
     if ((cmd == C_PRODUCT || vdeg(&p->d, j) || used(&p->d, vk) || used(&p->n, vk)) &&
         intval(a, &l) && intval(b, &h) && h - l < 100 && l - h <= 101) {
         if ((i = h < l - 1)) { k = l; l = h + 1; h = k - 1; }
@@ -4659,7 +5414,7 @@ NOINLINE static uint8_t carc(ps_t *s, const char *name, uint8_t *out, rat_t *p, 
         stc(s, 0, SR_ARS, "$", y);
         *x = *y;
         if ((v = evalat(s, x, j, a)) != 1 || (sg = nsign(x)) > 1 || (v = integ(s, z, y, j, a, b, 0, 0)) != 1 ||
-            (v = defint(s, z, j, a, b)) != 1) goto at;
+            (v = defint(s, z, j, a, b, 0)) != 1) goto at;
         if (sg < 0) pneg(&z->n);
         return arfin(s, z, out, x, a, b);
     }
@@ -4939,6 +5694,7 @@ static void dstep(ps_t *s, int64_t v)
 #define rrsteps(...) 0
 #define hsteps(...) ((void)0)
 #define sqsteps(...) ((void)0)
+#define nstep(...) ((void)0)
 #else
 /* ---- stepsalg: how a quadratic factors, or is solved by the formula. Every token string is
    built here from whole numbers: what the screen shows is what the pupil would write. ---- */
@@ -5832,7 +6588,7 @@ done:
 #endif
 
 #ifdef NOSTEPSX
-#define ilim2(...) ((void)0)
+#define ilim2(...) 0
 #define ic(...) ((void)0)
 #define isteps(...) ((void)0)
 #define rpsteps(...) 0
@@ -5874,26 +6630,43 @@ NOINLINE static void fput(ps_t *s, uint16_t rule, const uint8_t *ft, uint8_t fn,
 
 /* a definite integral's last moves, the antiderivative f from the bottom limit a to the top b: each limit put in
    (the numbers shown), then the difference */
-NOINLINE static void ilim2(ps_t *s, rat_t *f, uint8_t j, rat_t *a, rat_t *b)
+NOINLINE static uint8_t ilim2(ps_t *s, rat_t *f, uint8_t j, rat_t *a, rat_t *b)
 {
-    uint8_t top = s->top, nk = s->nk, lim = s->lim, v = s->var[NV - 1 - j], n, *o;
+    uint8_t top = s->top, nk = s->nk, lim = s->lim, v = s->var[NV - 1 - j], n, *o, i, kf[NV], txt = 0;
+    rat_t *ka[NV], *kb[NV];
+    const rat_t *gc = s->gc;
     rat_t *x = get(s), *t = get(s), *w = get(s);
+    for (i = 0; i < NV; i++) { kf[i] = s->kf[i]; ka[i] = s->ka[i]; kb[i] = s->kb[i]; }
     if (!s->st || !w) goto done;
     o = (uint8_t *)w;
     if (!(n = answer(s, f, o + 2 * MAXOUT, 0))) goto done;
-    *x = *f;
-    if (evalat(s, x, j, b) != 1 || reduce(s, x) != 1) goto done;
-    fput(s, SR_IFB, o + 2 * MAXOUT, n, v, b, x, o);
+    kfree(s, f, f, a, b);                       /* kernel room, as defint() makes it: a first, b lets f's go */
     *t = *f;
-    if (evalat(s, t, j, a) != 1 || reduce(s, t) != 1) goto done;
+    if (evalat(s, t, j, a) != 1 || reduce(s, t) != 1) goto text;
+    *x = *f;
+    s->gc = t;
+    if (evalat(s, x, j, b) != 1 || reduce(s, x) != 1) goto text;
+    fput(s, SR_IFB, o + 2 * MAXOUT, n, v, b, x, o);
     fput(s, SR_IFA, o + 2 * MAXOUT, n, v, a, t, o);
     *w = *x;
     pneg(&t->n);
     if (!raddinto(s, w, t) || reduce(s, w) != 1) goto done;
     pneg(&t->n);
     stf(s, v, SR_IFD, "$,$", "$-!=$", a, b, x, t, w);
+    goto done;
+text:                                           /* no room to work the values out: the limits put in, unsimplified */
+    for (i = 0; i < NV; i++) { s->kf[i] = kf[i]; s->ka[i] = ka[i]; s->kb[i] = kb[i]; }
+    s->nk = nk; s->lim = lim; s->gc = gc;
+    for (i = 0; i < 2; i++) {
+        uint8_t m = answer(s, i ? a : b, o, 0), l = m ? subtok(o + 2 * MAXOUT, n, v, o, m, o + MAXOUT) : 0;
+        if (!l || l > MAXOUT) { s->st[2] |= 2; goto done; }
+        stept(s, i ? SR_IFA : SR_IFB, o, m, o + MAXOUT, l);
+    }
+    txt = 1;                                    /* the caller adds the difference once it has it */
 done:
-    s->top = top; s->nk = nk; s->lim = lim;
+    s->top = top; s->nk = nk; s->lim = lim; s->gc = gc;
+    for (i = 0; i < NV; i++) { s->kf[i] = kf[i]; s->ka[i] = ka[i]; s->kb[i] = kb[i]; }
+    return txt;
 }
 
 /* ---- LIMIT's steps ---- */
@@ -6855,6 +7628,239 @@ no:
     return 0;
 }
 
+/* p = m·R(V)/√U with U the root kernel *k, a quadratic A·V²+B·V+C that is no square, R a polynomial */
+NOINLINE static int qshape(ps_t *s, const rat_t *p, uint8_t j, uint8_t *k, term_t *U, term_t *R, uint32_t *m)
+{
+    uint8_t i, top = s->top;
+    uint32_t r;
+    term_t c[1];
+    rat_t *u = get(s);
+    if (!u || !p->n.n) goto no;
+    r = p->n.t[0].rad;
+    for (*k = 0; *k < s->nk; ++*k)
+        if (s->kf[*k] == K_ROOT && !s->kb[*k] && (r & ~RNUM) == (uint32_t)1 << (RVAR + KN(s, *k))) break;
+    if (*k == s->nk || !isconst(&s->ka[*k]->d) || !fcoef(&s->ka[*k]->n, j, U, 2) || !U[2].num) goto no;
+    *m = r & RNUM;
+    u->n = p->n;
+    for (i = 0; i < u->n.n; i++) {
+        if (u->n.t[i].rad != r) goto no;
+        u->n.t[i].rad = 1;
+    }
+    if (!mulinto(s, &u->n, &s->ka[*k]->n)) goto no;
+    u->d = p->d;
+    if (!reduce(s, u) || !isconst(&u->d) || !fcoef(&u->d, j, c, 0) || !fcoef(&u->n, j, R, 6)) goto no;
+    for (i = 0; i <= 6; i++) if (!frd(&R[i], &R[i], c)) goto no;
+    s->top = top;
+    return 1;
+no:
+    s->top = top;
+    return 0;
+}
+
+/* a definite integral over a √(quadratic): 0 unless the root is real all the way from a to b */
+NOINLINE static int qdom(ps_t *s, uint8_t j, const rat_t *a, const rat_t *b)
+{
+    uint8_t k, i, top = s->top;
+    term_t U[3], x, y;
+    for (k = 0; k < s->nk; k++) {
+        int sg[2];
+        rat_t *t, *d;
+        if (s->kf[k] != K_ROOT || s->kb[k] || !kdep(s, k, j) || !isconst(&s->ka[k]->d) ||
+            !fcoef(&s->ka[k]->n, j, U, 2) || !U[2].num) continue;
+        x = fri(-4);
+        if (!frm(&x, &x, &U[2]) || !frm(&x, &x, &U[0]) || !frm(&y, &U[1], &U[1]) || !fra(&x, &x, &y)) return 0;
+        if (U[2].num > 0 && x.num <= 0) continue;       /* never below 0 */
+        t = get(s); d = get(s);
+        if (!d) return 0;
+        for (i = 0; i < 2; i++) {
+            *t = *s->ka[k];
+            if (evalat(s, t, j, i ? b : a) != 1 || (sg[i] = nsg(s, t)) < 0 || sg[i] > 1) return 0;
+        }
+        if (U[2].num > 0) {                             /* both ends on one side of the vertex */
+            for (i = 0; i < 2; i++) {
+                if (!drat(s, d, s->ka[k], j)) return 0;
+                if (evalat(s, d, j, i ? b : a) != 1) return 0;
+                sg[i] = nsg(s, d);
+            }
+            if (sg[0] != sg[1] || (sg[0] != 1 && sg[0] != -1)) return 0;
+        }
+        s->top = top;
+    }
+    return 1;
+}
+
+/* r = the number c·√m */
+static void qnum(rat_t *r, const term_t *c, uint32_t m)
+{
+    rconst(r, 1);
+    r->n.t[0] = *c;                             /* rmul() leaves mono unset */
+    r->n.t[0].rad = m;
+    r->n.t[0].mono = 0;
+    if (!c->num) r->n.n = 0;
+}
+
+#ifdef NOSTEPSX
+#define qtrig(...) ((void)0)
+#else
+/* the trig substitution for c·√m·√U, U = -α(V-h)² + r²α: V = h + r sin T */
+NOINLINE static void qtrig(ps_t *s, uint8_t j, const term_t *U, const term_t *c, uint32_t m, rat_t *ans)
+{
+    static const uint8_t cosT[] = { T_BB, 0xB2, T_BB, 0xBF, T_BB, 0xC3, T_LPAR };
+    uint8_t top = s->top, v = s->var[NV - 1 - j], T = v == 0x54 ? 0x5B : 0x54, *o, n, i, e, h0, one;
+    term_t h, r, A, D, x, y, k, k1;
+    uint32_t rr, ra;
+    rat_t *w = get(s), *q = get(s), *M = get(s), *t = get(s);
+    if (!t) goto done;
+    o = (uint8_t *)w;
+    A = U[2]; A.num = -A.num;
+    x = fri(4);
+    if (!frm(&x, &x, &A) || !frm(&x, &x, &U[0]) || !frm(&D, &U[1], &U[1]) || !fra(&D, &D, &x)) goto bad;
+    x = fri(2);
+    if (!frm(&x, &x, &A) || !frd(&h, &U[1], &x) || !fsq(&D, &k1, &rr) || !frm(&r, &D, &k1) || !frd(&r, &r, &x)) goto bad;
+    r.rad = rr;
+    /* M = c√m·√α·r² */
+    if (!fsq(&A, &k, &ra) || !frm(&y, &k, &A) || !frm(&y, &y, c) || !frm(&x, &x, &x) || !frd(&x, &D, &x) || !frm(&y, &y, &x)) goto bad;
+    qnum(M, &y, m);
+    y = fri(1); y.rad = ra;
+    if (!scale(&M->n, &y)) goto bad;
+    h0 = !h.num;
+    one = r.num == 1 && r.den == 1 && r.rad == 1;
+    /* V = h + r sin(T), dV = r cos(T) dT */
+    n = 0;
+    o[n++] = v; o[n++] = T_EQ;
+    if (!h0) { qnum(q, &h, 1); if (!(n = answer(s, q, o, n))) goto bad; o[n++] = T_ADD; }
+    qnum(q, &r, r.rad);
+    if (!one && !(n = answer(s, q, o, n))) goto bad;
+    o[n++] = T_SIN; o[n++] = T; o[n++] = T_RPAR;
+    o[n++] = T_LCOMMA; o[n++] = T_BB; o[n++] = 0xB3; o[n++] = v; o[n++] = T_EQ;
+    if (!one && !(n = answer(s, q, o, n))) goto bad;
+    for (i = 0; i < sizeof cosT; i++) o[n++] = cosT[i];
+    o[n++] = T; o[n++] = T_RPAR; o[n++] = T_BB; o[n++] = 0xB3; o[n++] = T;
+    if (n > 120) goto bad;
+    stept(s, SR_QLET, o, n, 0, 0);
+    e = M->n.n == 1 && M->n.t[0].num == 1 && M->n.t[0].den == 1 && M->n.t[0].rad == 1;
+    n = 0;
+    if (!e && !(n = answer(s, M, o, 0))) goto bad;
+    for (i = 0; i < sizeof cosT; i++) o[n++] = cosT[i];
+    o[n++] = T; o[n++] = T_RPAR; o[n++] = T_SQR;
+    stept(s, SR_QINT, 0, 0, o, n);
+    x = fri(1); x.den = 2;
+    if (!scale(&M->n, &x)) goto bad;
+    e = M->n.n == 1 && M->n.t[0].num == 1 && M->n.t[0].den == 1 && M->n.t[0].rad == 1;
+    n = 0;
+    if (!e && !(n = answer(s, M, o, 0))) goto bad;
+    o[n++] = T_LPAR; o[n++] = T; o[n++] = T_ADD; o[n++] = T_SIN; o[n++] = T; o[n++] = T_RPAR;
+    for (i = 0; i < sizeof cosT; i++) o[n++] = cosT[i];
+    o[n++] = T; o[n++] = T_RPAR; o[n++] = T_RPAR;
+    stept(s, SR_QANT, 0, 0, o, n);
+    /* T = sin⁻¹((V-h)/r) */
+    rconst(q, 1);
+    q->n.t[0].mono = 1u << 4 * j;
+    x = h; x.num = -x.num; x.mono = 0;
+    if (!h0 && !addterm(&q->n, &x)) goto bad;
+    x = fri(2);                                 /* 1/r = 2α/√D */
+    if (!frm(&x, &x, &A) || !frm(&x, &x, &k1)) goto bad;
+    x.rad = rr; x.mono = 0;
+    if (!scale(&q->n, &x)) goto bad;
+    n = 0;
+    o[n++] = T; o[n++] = T_EQ; o[n++] = T_ASIN;
+    if (!(n = answer(s, q, o, n))) goto bad;
+    o[n++] = T_RPAR;
+    if (n > 120 || !(i = result(s, ans, o + MAXOUT, t, 0))) goto bad;
+    stept(s, SR_QBACK, o, n, o + MAXOUT, i);
+    goto done;
+bad:
+    s->st[2] |= 2;
+done:
+    s->top = top;
+}
+#endif
+
+/* ∫R/√U dV = S·√U + k ∫dV/√U, S a polynomial one degree lower (S'U + SU'/2 + k = R): √U is R = U.
+   What is left is sin⁻¹ (A < 0) or ln (A > 0). 1 and out, or 0 */
+NOINLINE static int iquad(ps_t *s, rat_t *out, const rat_t *p, uint8_t j)
+{
+    uint8_t k, i, n, top = s->top, plain = 0;
+    uint32_t m, r, bit;
+    term_t U[3], R[7], S[6], D, x, y, z, c;
+    rat_t *I, *w, *q;
+    if (!qshape(s, p, j, &k, U, R, &m)) return 0;
+    bit = (uint32_t)1 << (RVAR + KN(s, k)) | 1;           /* the number under the root is 1 */
+    x = fri(-4);
+    if (!frm(&x, &x, &U[2]) || !frm(&x, &x, &U[0]) || !frm(&y, &U[1], &U[1]) || !fra(&D, &x, &y)) return 0;
+    if (!D.num || (U[2].num < 0 && D.num < 0)) return 0;
+    if (U[2].num < 0 && R[2].num && !R[3].num && !R[4].num && !R[5].num && !R[6].num) {   /* R = c·U */
+        if (!frd(&c, &R[2], &U[2])) return 0;
+        for (plain = 1, i = 0; i < 2; i++)
+            if (!frm(&x, &c, &U[i]) || x.num != R[i].num || (x.num && x.den != R[i].den)) plain = 0;
+    }
+    for (n = 6; n; n--) {
+        i = n - 1;
+        x = fri(n);
+        if (!frm(&x, &x, &U[2]) || !frd(&S[i], &R[n], &x)) return 0;
+        x = fri(2 * i + 1); x.den = 2;
+        if (!frm(&x, &x, &U[1]) || !frm(&x, &x, &S[i])) return 0;
+        x.num = -x.num;
+        if (!fra(&R[i], &R[i], &x)) return 0;
+        if (!i) continue;
+        x = fri(i);
+        if (!frm(&x, &x, &U[0]) || !frm(&x, &x, &S[i])) return 0;
+        x.num = -x.num;
+        if (!fra(&R[i - 1], &R[i - 1], &x)) return 0;
+    }
+    I = get(s); w = get(s); q = get(s);
+    if (!q) goto no;
+    if (U[2].num < 0) {                         /* ∫1/√U: iasin() reads it as √U/U */
+        rconst(w, 1);
+        w->n.t[0].rad = bit;
+        w->d = s->ka[k]->n;
+        if (!iasin(s, I, w, j)) goto no;
+    } else {                                    /* ln(√A·V + B/(2√A) + √U)/√A */
+        if (!fsq(&U[2], &z, &r) || !frm(&x, &z, &U[2])) goto no;
+        w->n.n = 0; pconst(&w->d, 1);
+        x.rad = r; x.mono = 1u << 4 * j;
+        if (!addterm(&w->n, &x)) goto no;
+        y = fri(2);
+        if (!frm(&x, &z, &U[1]) || !frd(&x, &x, &y)) goto no;
+        x.rad = r; x.mono = 0;
+        if (x.num && !addterm(&w->n, &x)) goto no;
+        x = fri(1); x.rad = bit;
+        if (!addterm(&w->n, &x) || !kvar(s, I, D.num > 0 ? K_LABS : K_LOG, w, 0)) goto no;
+        z.rad = r; z.mono = 0;          /* 1/√A */
+        if (!scale(&I->n, &z)) goto no;
+    }
+    rconst(out, 0);
+    for (i = 0; i < 6; i++) {
+        if (!S[i].num) continue;
+        x = S[i]; x.mono = (unsigned)i << 4 * j; x.rad = bit;
+        if (!addterm(&out->n, &x)) goto no;
+    }
+    y = fri(1); y.rad = m;                      /* a content √2 of the root's argument */
+    if (!scale(&out->n, &y)) goto no;
+    n = out->n.n != 0;                          /* there is an S√U part */
+    qnum(q, &R[0], 1);
+    if (!scale(&q->n, &y)) goto no;
+#ifndef NOSTEPSX
+    if (s->st && !plain && n) stf(s, s->var[NV - 1 - j], SR_QSPLIT, "$", "$", q, out);
+    if (s->st && !plain && R[0].num)
+        stf(s, s->var[NV - 1 - j], U[2].num < 0 ? SR_IASIN : SR_QLN, 0, "$", I);
+#endif
+    if (R[0].num) {
+        x = R[0]; x.rad = m; x.mono = 0;
+        if (!scale(&I->n, &x) || !raddinto(s, out, I)) goto no;
+    }
+    if (!reduce(s, out)) goto no;
+    if (s->st) {
+        if (plain) qtrig(s, j, U, &c, m, out);
+        else if (n) stf(s, s->var[NV - 1 - j], SR_IANY, "$", "$", (rat_t *)p, out);
+    }
+    s->top = top;
+    return 1;
+no:
+    s->top = top;
+    return 0;
+}
+
 /* w, a polynomial in V, is positive for every V */
 static int upos(const rat_t *w, uint8_t j)
 {
@@ -6863,6 +7869,63 @@ static int upos(const rat_t *w, uint8_t j)
 
 /* ∫p dV by a u-substitution; the candidates for u, in turn: a root's argument, a kernel's nonlinear argument,
    a factor of the denominator, a kernel. 1 and out, or 0 */
+/* ∫c·sin^(2m+1) with sin alone (or cos): sin^2m = (1 - cos²)^m, u = cos, c free of V */
+NOINLINE static int uodd(ps_t *s, rat_t *out, const rat_t *p, uint8_t j)
+{
+    uint8_t k, g, h, e, i, m = 0, top = s->top, nk = s->nk, lim = s->lim, v0 = s->var[NV - 1 - j];
+    rat_t *f = get(s), *t = get(s), *q = get(s), *w = get(s), *d = get(s), *y;
+    term_t a, c;
+    for (k = 0; k < s->nk && !((s->kf[k] == K_SIN || s->kf[k] == K_COS) && kdep(s, k, j)); k++) ;
+    if (!d || k == s->nk || !p->n.n || vdeg(&p->d, j) || used(&p->d, vkern(s, j)) || !rate(s->ka[k], j, &a)) goto no;
+    g = KN(s, k);
+    f->n.n = 0; pconst(&f->d, 1);
+    for (i = 0; i < p->n.n; i++) {
+        e = p->n.t[i].mono >> 4 * g & 15;
+        t->n.n = 1; t->n.t[0] = p->n.t[i];
+        t->n.t[0].mono -= (unsigned)e << 4 * g;
+        pconst(&t->d, 1);
+        if (!(e & 1) || dep(s, t, j)) goto no;
+        if (e > m) m = e;
+        rconst(q, 1);                           /* 1 - u², u in V's place */
+        rconst(w, -1);
+        w->n.t[0].mono = 2u << 4 * j;
+        if (!raddinto(s, q, w) || !powinto(s, q, e / 2) || !rmulinto(s, q, t, 0) || !raddinto(s, f, q)) goto no;
+    }
+    if (m < 5) goto no;                         /* sin³ keeps its linear answer */
+    rinv(&c, &a);
+    if (s->kf[k] == K_SIN) c.num = -c.num;
+    t->n = p->d; pconst(&t->d, 1);
+    if (!rmulinto(s, f, t, 1) || !scale(&f->n, &c)) goto no;
+    h = K_SIN ^ K_COS ^ s->kf[k];
+    *q = *s->ka[k];
+    if (!(y = keep(s, q))) goto no;
+    if ((h = kern(s, h, y, 0)) == 0xFF) goto no;
+    rconst(w, 1);
+    w->n.t[0].mono = 1u << 4 * h;
+#ifndef NOSTEPSX
+    if (!drat(s, d, w, j) || reduce(s, d) != 1) goto no;
+    stf(s, v0, SR_IUSUB, "$,$", 0, w, d);
+    s->var[NV - 1 - j] = 0x55;
+    stf(s, 0x55, SR_IUINT, 0, "$", f);
+    *q = *f;
+#endif
+    if (integ(s, out, f, j, 0, 0, 1, 0) != 1) goto no;
+#ifndef NOSTEPSX
+    stf(s, 0x55, SR_IANY, "$", "$", q, out);
+    s->var[NV - 1 - j] = v0;
+#endif
+    if (!ubak(s, out, w, j, h)) goto no;
+#ifndef NOSTEPSX
+    stf(s, v0, SR_IUBACK, "$", "$", w, out);
+#endif
+    s->top = top;
+    return 1;
+no:
+    s->var[NV - 1 - j] = v0;
+    s->top = top; s->nk = nk; s->lim = lim;
+    return 0;
+}
+
 NOINLINE static int usub(ps_t *s, rat_t *out, const rat_t *p, uint8_t j, uint8_t lo)
 {
     uint8_t k, f, nk = s->nk, top = s->top, i, ok = 0;
@@ -7162,6 +8225,34 @@ NOINLINE static uint8_t skey(ps_t *s, const poly_t *p, uint8_t j, int8_t inf, co
     return 1;
 }
 
+/* 1 when kernel k's limit may be put in for it in g: nothing growing multiplies it (else 0·∞,
+   as X·sin(1/X)), or it is a nonzero factor of a whole side (nz). Strength is V's power, negated at 0. */
+NOINLINE static int lsafe(ps_t *s, const rat_t *g, uint8_t k, uint8_t j, int8_t inf, int nz)
+{
+    const poly_t *p = &g->n;
+    uint8_t n = KN(s, k), i, side;
+    int d = -99, m;
+    term_t const *x;
+    uint8_t root = 0;                       /* a √ or abs of V: it grows out of sight, in rad */
+    for (i = 0; i < s->nk; i++)
+        if (s->kf[i] == K_ROOT && kdep(s, i, j)) {
+            for (x = g->n.t; x < g->n.t + g->n.n; x++) root |= x->rad >> (RVAR + KN(s, i)) & 1;
+            for (x = g->d.t; x < g->d.t + g->d.n; x++) root |= x->rad >> (RVAR + KN(s, i)) & 1;
+        }
+    for (x = g->d.t; x < g->d.t + g->d.n; x++) {
+        m = (int)(x->mono >> 4 * j & 15) * (inf ? 1 : -1);
+        if ((g->d.n == 1 || !(x->mono >> 4 * n & 15)) && m > d) d = m;
+    }
+    for (side = 0; side < 2; side++, p = &g->d)
+        for (x = p->t; x < p->t + p->n; x++) {
+            if (!(x->mono >> 4 * n & 15) || (nz && p->n == 1)) continue;
+            if (root || (int)(x->mono >> 4 * j & 15) * (inf ? 1 : -1) > d) return 0;
+            for (i = 0; i < s->nk; i++)
+                if (i != k && (x->mono >> 4 * KN(s, i) & 15) && kdep(s, i, j)) return 0;
+        }
+    return 1;
+}
+
 /* f by strength at +∞, -∞ or 0 from the right: the kernels with a limit are put in (tan⁻¹(V) goes to ±π/2), the
    rest are e^(cV), ln(cV^m) or sin and cos of something that has none; then N and D by their strongest terms */
 NOINLINE static uint8_t lscale(ps_t *s, rat_t *f, uint8_t j, rat_t *a, int dir, int8_t inf, uint8_t q)
@@ -7216,6 +8307,7 @@ NOINLINE static uint8_t lscale(ps_t *s, rat_t *f, uint8_t j, rat_t *a, int dir, 
         if (lr != 1 || (h == K_LOG && sg < 1)) goto done;
         if (!apply(s, y, h, x, z, 0)) goto done;
 put:
+        if (!lsafe(s, g, k, j, inf, y->n.n != 0)) goto done;
         rconst(z, 1);
         z->n.t[0].mono = 1u << 4 * KN(s, k);
         stf(s, v, SR_LSIN, "$,$", 0, z, y);
@@ -7287,6 +8379,428 @@ NOINLINE static uint8_t lv(ps_t *s, rat_t *f, uint8_t j, rat_t *a, int dir, int8
 }
 
 
+/* every kernel argument of the integrand t = αV+β is inside (-π/2, π/2) from a to b (333/212 < π/2): cos t > 0 there */
+static int cospos(ps_t *s, const rat_t *t, uint8_t j, const rat_t *a, const rat_t *b)
+{
+    rat_t *h = get(s), *x = get(s);
+    uint8_t i;
+    if (!x) return 0;
+    rconst(h, 333);
+    h->d.t[0].num = 1; h->n.t[0].den = 212;
+    for (i = 0; i < 2; i++, a = b) {
+        *x = *t;
+        if (evalat(s, x, j, a) != 1 || cmpr(s, x, h) != -1) return 0;
+        pneg(&x->n);
+        if (cmpr(s, x, h) != -1) return 0;
+    }
+    return 1;
+}
+
+/* out = c·t·V^e of kernel nibble m, over the number (num/den) */
+static int kterm(ps_t *s, rat_t *out, const rat_t *t, uint8_t m, uint8_t e, int32_t num, int32_t den)
+{
+    term_t c = fri(num);
+    c.den = den;
+    *out = *t;
+    if (m != 0xFF) { term_t *x; for (x = out->n.t; x < out->n.t + out->n.n; x++) if (!madd(&x->mono, (unsigned)e << 4 * m)) return 0; }
+    return scale(&out->n, &c);
+}
+
+/* the forms integ() and the substitutions miss, one kernel of t = αV+β (or a product of two):
+   |t|, tan t (definite only), tan² t, 1/cos² t, 1/sin² t, atan t, asin t, ln² t, e^u·sin v and cos v,
+   sinᵐ u·cosⁿ u with an odd power. F = G(t)/α, out. 1 or 0 */
+/* "let T = ±1/X", and T is the letter from here: a step of the base log, so a restart of the steps keeps it */
+NOINLINE static void lflip(ps_t *s, uint8_t j)
+{
+    uint8_t o[4] = { 0 }, n = 0, k, i, t = 'T';
+    for (i = 0; i < 3; i++) {                   /* a letter the entry does not have */
+        t = (uint8_t)"TUW"[i];
+        for (k = 0; k < s->nv && s->var[NV - 1 - k] != t && s->var[k] != t; k++) ;
+        if (k == s->nv) break;
+    }
+    if (s->fs < 0) o[n++] = T_NEG;
+    o[n++] = 0x31; o[n++] = T_DIV; o[n++] = s->flip;
+    stept(s, SR_LFLIP, (uint8_t[]){ t, T_COMMA, o[0], o[1], o[2], o[3] }, n + 2, 0, 0);
+    s->var[NV - 1 - j] = t;
+    s->st[64] = s->st[1]; s->st[65] = s->st[68]; s->st[66] = s->st[69];
+}
+
+#ifdef NOSTEPSX
+#define ihow(...) ((void)0)
+#else
+/* the steps for ispec()'s answer F: how 1 1/cos², 2 1/sin², 3 by parts twice (e^u in kernel k, sin or cos in k2,
+   their rates a and b), 4 ln² by parts */
+NOINLINE static void ihow(ps_t *s, uint8_t how, const rat_t *p, rat_t *F, uint8_t j, uint8_t k, uint8_t k2, term_t a, term_t b)
+{
+    uint8_t top = s->top, nk = s->nk, lim = s->lim, v = s->var[NV - 1 - j], i, kf[NV], o[MAXOUT], n;
+    rat_t *ka[NV], *kb[NV], *u, *du, *d2, *E, *V, *K;
+    term_t c, ai;
+    for (i = 0; i < NV; i++) { kf[i] = s->kf[i]; ka[i] = s->ka[i]; kb[i] = s->kb[i]; }
+    if (how < 3) stf(s, v, how == 1 ? SR_ITAN : SR_ICOT, "$", "$", s->ka[k], F);
+    else if (how == 4) {                        /* ipart() reads both only, and needs the pool */
+        if (!ipart(s, (rat_t *)p, F, j, v)) stf(s, v, SR_IANY, "$", "$", (rat_t *)p, F);
+    } else {
+        uint8_t f = s->kf[k2];
+        u = get(s); E = get(s); du = get(s); d2 = get(s); V = get(s); K = get(s);
+        if (!K || !kvar(s, u, f, s->ka[k2], 0) || !kvar(s, du, f == K_SIN ? K_COS : K_SIN, s->ka[k2], 0) ||
+            !kvar(s, E, K_EXP, s->ka[k], 0)) goto bad;
+        c = p->n.t[0]; c.mono = 0; c.rad &= RNUM;       /* the number in front goes with u */
+        rinv(&ai, &a);
+        *V = *E;
+        if (!scale(&u->n, &c) || !scale(&V->n, &ai)) goto bad;
+        if (f == K_COS) c.num = -c.num;
+        if (!scale(&du->n, &c) || !scale(&du->n, &b)) goto bad;
+        *d2 = *u;
+        c = b; c.num = -c.num;
+        if (!scale(&d2->n, &b) || !scale(&d2->n, &c)) goto bad;
+        stf(s, v, SR_IPU, "$,$", 0, u, E);
+        stf(s, v, SR_IPV, "$,$", 0, du, V);
+        stf(s, v, SR_IPU, "$,$", 0, du, E);
+        stf(s, v, SR_IPV, "$,$", 0, d2, V);
+        /* I = T - k I with k = (b/a)², so T = (1+k) F */
+        rconst(K, 1);
+        if (!scale(&K->n, &ai) || !scale(&K->n, &ai) || !scale(&K->n, &b) || !scale(&K->n, &b)) goto bad;
+        rconst(d2, 1);
+        if (!raddinto(s, d2, K)) goto bad;
+        *V = *F;
+        if (!rmulinto(s, V, d2, 0)) goto bad;
+        o[0] = 'I'; o[1] = T_EQ;
+        if (!(n = answer(s, V, o, 2)) || n > MAXOUT - 12) goto bad;
+        o[n++] = T_SUB;
+        if (!isnum(K, 1)) {
+            uint8_t br = K->n.t[0].den != 1;
+            if (br) o[n++] = T_LPAR;
+            if (!(n = answer(s, K, o, n)) || n > MAXOUT - 2) goto bad;
+            if (br) o[n++] = T_RPAR;
+        }
+        o[n++] = 'I';
+        stept(s, SR_IBACK, 0, 0, o, n);
+        {
+            uint8_t pt[MAXOUT], pn;
+            if (!(pn = answer(s, d2, pt, 0)) || !(n = answer(s, F, o, 2))) goto bad;
+            stept(s, SR_ISOLVE, pt, pn, o, n);
+        }
+    }
+    goto done;
+bad:
+    s->st[2] |= 2;
+done:
+    s->top = top; s->nk = nk; s->lim = lim;
+    for (i = 0; i < NV; i++) { s->kf[i] = kf[i]; s->ka[i] = ka[i]; s->kb[i] = kb[i]; }
+}
+#endif
+
+NOINLINE static int ispec(ps_t *s, rat_t *out, const rat_t *p, uint8_t j, const rat_t *lo, const rat_t *hi)
+{
+    uint8_t top = s->top, nk = s->nk, lim = s->lim, v = 1, k, e, nf = 0, kk[2] = {0, 0}, ee[2] = {0, 0}, m, r, how = 0;
+    term_t q, a, b, c;
+    rat_t *t, *g, *w;
+    const poly_t *mp;
+    uint32_t rk;
+    unsigned mono;
+    t = get(s); g = get(s); w = get(s);
+    if (!w || p->n.n != 1 || p->d.n != 1 || p->d.t[0].num != 1 || p->d.t[0].den != 1 || p->d.t[0].rad != 1) goto no;
+    q = p->n.t[0];
+    rk = q.rad & ~RNUM;
+    if (rk) {                                   /* c·|t|: c·t|t|/2α */
+        if (q.mono || p->d.t[0].mono) goto no;
+        for (k = 0; k < s->nk && rk != (uint32_t)1 << (RVAR + KN(s, k)); k++) ;
+        if (k == s->nk || s->kf[k] != K_ROOT || !s->kb[k] || !rate(s->kb[k], j, &a)) goto no;
+        *g = *s->kb[k];
+        *out = *p;
+        if (!rmulinto(s, out, g, 0)) goto no;
+        c = fri(2);
+        rinv(&b, &c);
+        rinv(&c, &a);
+        if (!scale(&out->n, &b) || !scale(&out->n, &c)) goto no;
+        goto yes;
+    }
+    mp = p->d.t[0].mono ? &p->d : &p->n;
+    mono = mp->t[0].mono;
+    if (p->d.t[0].mono && q.mono) goto no;
+    for (k = 0; k < s->nk; k++)
+        if ((e = mono >> 4 * KN(s, k) & 15)) {
+            if (nf == 2 || !s->ka[k]) goto no;
+            kk[nf] = k; ee[nf++] = e;
+            mono &= ~(15u << 4 * KN(s, k));
+        }
+    if (!nf || mono) goto no;
+    k = kk[0];
+    if (!rate(s->ka[k], j, &a)) goto no;
+    r = s->kf[k];
+    *t = *s->ka[k];
+    q.mono = 0;
+    if (p->d.t[0].mono) {                       /* 1/cos²: tan; 1/sin²: -cos/sin */
+        if (nf != 1 || ee[0] != 2 || (r != K_COS && r != K_SIN) || (lo && (r != K_COS || !cospos(s, t, j, lo, hi)))) goto no;
+        how = r == K_COS ? 1 : 2;
+        if (r == K_COS) { if (!kvar(s, out, K_TAN, s->ka[k], 0)) goto no; }
+        else {
+            if (!kvar(s, out, K_COS, s->ka[k], 0) || !kvar(s, g, K_SIN, s->ka[k], 0) || !rmulinto(s, out, g, 1)) goto no;
+            pneg(&out->n);
+        }
+    } else if (nf == 2) {
+        uint8_t k2 = kk[1], r2 = s->kf[k2];
+        if (r2 == K_EXP) { uint8_t x = kk[0]; kk[0] = k2; kk[1] = k2 = x; x = ee[0]; ee[0] = ee[1]; ee[1] = x; k = kk[0]; r = s->kf[k]; r2 = s->kf[k2]; *t = *s->ka[k]; }
+        if (r == K_EXP && (r2 == K_SIN || r2 == K_COS)) {   /* e^u·sin v: e^u(α sin v - β cos v)/(α²+β²) */
+            term_t x, y;
+            if (ee[1] != 1 || !rate(s->ka[k], j, &a) || !rate(s->ka[k2], j, &b)) goto no;
+            if (!frm(&x, &a, &a) || !frm(&y, &b, &b) || !fra(&c, &x, &y)) goto no;
+            if (!kvar(s, out, r2, s->ka[k2], 0) || !kvar(s, g, r2 == K_SIN ? K_COS : K_SIN, s->ka[k2], 0)) goto no;
+            if (r2 == K_SIN) b.num = -b.num;
+            if (!scale(&out->n, &a) || !scale(&g->n, &b) || !raddinto(s, out, g) ||
+                !kvar(s, g, K_EXP, s->ka[k], 0)) goto no;
+            m = ee[0];                          /* e^(u) alone: its power is in the argument */
+            if (m != 1 || !rmulinto(s, out, g, 0)) goto no;
+            rinv(&b, &c);
+            if (!scale(&out->n, &b)) goto no;
+            how = 3;
+        } else {                                /* sinᵐcosⁿ, the odd one is du */
+            uint8_t i, n, od, ev, ks, kc;
+            int32_t bin = 1;
+            if (!((r == K_SIN && r2 == K_COS) || (r == K_COS && r2 == K_SIN)) || !same2(s->ka[k], s->ka[k2])) goto no;
+            ks = r == K_SIN ? 0 : 1; kc = !ks;
+            od = ee[kc] & 1 ? kc : ks;
+            if (!(ee[od] & 1) || ee[od] < 3 || ee[!od] < 2) goto no;   /* the smaller ones are answered already */
+            ev = ee[!od]; n = ee[od] / 2;
+            if (ev + 2 * n + 1 > 15) goto no;
+            rconst(out, 0);
+            rconst(w, 1);
+            m = KN(s, kk[!od]);
+            for (i = 0; i <= n; i++) {
+                if (!kterm(s, g, w, m, ev + 2 * i + 1, (i & 1) ^ (od == ks) ? -bin : bin, ev + 2 * i + 1) || !raddinto(s, out, g)) goto no;
+                bin = bin * (n - i) / (i + 1);
+            }
+        }
+    } else if (r == K_TAN && ee[0] == 1) {      /* -ln(cos t), where cos t > 0 */
+        /* the value itself, 2: evalat() does not reach a cos inside the ln */
+        if (!lo || !cospos(s, t, j, lo, hi) || !kvar(s, g, K_COS, s->ka[k], 0)) goto no;
+        *w = *g;
+        if (evalat(s, w, j, lo) != 1 || evalat(s, g, j, hi) != 1 || !mklog(s, out, w, 0) || !mklog(s, t, g, 0)) goto no;
+        pneg(&t->n);
+        if (!raddinto(s, out, t)) goto no;
+        v = 2;
+    } else if (r == K_TAN && ee[0] == 2) {      /* tan t - t */
+        if ((lo && !cospos(s, t, j, lo, hi)) || !kvar(s, out, K_TAN, s->ka[k], 0)) goto no;
+        pneg(&t->n);
+        if (!raddinto(s, out, t)) goto no;
+    } else if (r == K_ATAN && ee[0] == 1) {     /* t·atan t - ln(t²+1)/2 */
+        *g = *t;
+        rconst(w, 1);
+        if (!rmulinto(s, g, t, 0) || !raddinto(s, g, w) || !(w = keep(s, g)) || !kvar(s, g, K_LOG, w, 0)) goto no;
+        c = fri(-1); c.den = 2;
+        if (!scale(&g->n, &c) || !kvar(s, out, K_ATAN, s->ka[k], 0) || !rmulinto(s, out, t, 0) || !raddinto(s, out, g)) goto no;
+    } else if (r == K_ASIN && ee[0] == 1) {     /* t·asin t + √(1-t²) */
+        *g = *t;
+        rconst(w, 1);
+        if (!rmulinto(s, g, t, 0)) goto no;
+        pneg(&g->n);
+        if (!raddinto(s, g, w) || !rootk(s, g) || !kvar(s, out, K_ASIN, s->ka[k], 0) || !rmulinto(s, out, t, 0) || !raddinto(s, out, g)) goto no;
+    } else if ((r == K_LOG || r == K_LABS) && ee[0] == 2) {    /* t·ln²t - 2t·ln t + 2t */
+        m = KN(s, k);
+        how = 4;
+        if (!kterm(s, out, t, m, 2, 1, 1) || !kterm(s, g, t, m, 1, -2, 1) || !raddinto(s, out, g) ||
+            !kterm(s, g, t, 0xFF, 0, 2, 1) || !raddinto(s, out, g)) goto no;
+    } else goto no;
+    if (nf != 2 || s->kf[kk[0]] != K_EXP) {     /* over α */
+        rinv(&c, &a);
+        if (!scale(&out->n, &c)) goto no;
+    }
+    if (!scale(&out->n, &q)) goto no;
+yes:
+    if (!reduce(s, out)) goto no;
+    if (s->st && how) {                         /* b was 1/(a² + b²)'s scratch: the rate again */
+        if (how == 3 && !rate(s->ka[kk[1]], j, &b)) goto no;
+        ihow(s, how, p, out, j, kk[0], kk[1], a, b);
+        v = 3;
+    }
+    s->top = top;
+    return v;
+no:
+    s->top = top; s->nk = nk; s->lim = lim;
+    return 0;
+}
+
+/* ∫P(V^m)·V^(m-1) dV = ∫P(u)du/m: 2V/(V²+1)², V/(V⁴+1). P rational in V, and definite only with no root below.
+   1 and out, or 0 */
+NOINLINE static int ipowm(ps_t *s, rat_t *out, const rat_t *p, uint8_t j, uint8_t lo)
+{
+    uint8_t top = s->top, nk = s->nk, lim = s->lim, q = s->q, *st = s->st, m, i;
+    rat_t *t = get(s), *w = get(s);
+    term_t c;
+    if (!w || !p->n.n || vdeg(&p->d, j) == 0xFF || used(&p->n, vkern(s, j)) || used(&p->d, vkern(s, j)) ||
+        hasrad(&p->n) || hasrad(&p->d) || (lo && !noroot(&p->d, j))) goto no;
+    for (m = vdeg(&p->d, j); m > 1; m--) {
+        for (i = 0; i < p->d.n && !((p->d.t[i].mono >> 4 * j & 15) % m); i++) ;
+        if (i < p->d.n) continue;
+        for (i = 0; i < p->n.n && (p->n.t[i].mono >> 4 * j & 15) % m == m - 1; i++) ;
+        if (i == p->n.n) break;
+    }
+    if (m < 2) goto no;
+    *t = *p;
+    for (i = 0; i < t->n.n; i++) { unsigned e = t->n.t[i].mono >> 4 * j & 15; t->n.t[i].mono -= (e - (e - (m - 1)) / m) << 4 * j; }
+    for (i = 0; i < t->d.n; i++) { unsigned e = t->d.t[i].mono >> 4 * j & 15; t->d.t[i].mono -= (e - e / m) << 4 * j; }
+    c = fri(1); c.den = m;
+    if (!scale(&t->n, &c)) goto no;
+    s->q = 1; s->st = 0;
+    if (integ(s, out, t, j, 0, 0, 1, 0) != 1) goto no;
+    rconst(w, 1);
+    w->n.t[0].mono = (unsigned)m << 4 * j;
+    if (!ubak(s, out, w, j, 0xFF)) goto no;
+    s->q = q; s->st = st; s->top = top;
+    return 1;
+no:
+    s->q = q; s->st = st; s->top = top; s->nk = nk; s->lim = lim;
+    return 0;
+}
+
+/* ∫p dV with an end at ±∞ (ia, ib: its sign, 0 at a number): F's limit there. Only e^, sin, cos above the
+   bar, and below it Vᵐ with 0 outside the ends or a polynomial with no root: no pole to step over */
+NOINLINE static uint8_t improper(ps_t *s, uint8_t *out, rat_t *p, uint8_t j, rat_t *a, int8_t ia, rat_t *b, int8_t ib)
+{
+    rat_t *f = get(s), *x = get(s), *z = get(s), *av = get(s), *e[2];
+    uint8_t i, k, *st = s->st;
+    int8_t in[2];
+    int sa, sb;
+    if (!av || !p->n.n || vdeg(&p->d, j) == 0xFF || used(&p->d, vkern(s, j)) || hasrad(&p->n) || hasrad(&p->d)) return 0;
+    for (k = 0; k < s->nk; k++) if (s->kf[k] != K_SIN && s->kf[k] != K_COS && s->kf[k] != K_EXP && s->kf[k] != K_PI && s->kf[k] != K_E) return 0;
+    sa = ia ? ia : nsign(a);
+    sb = ib ? ib : nsign(b);
+    if (!noroot(&p->d, j) && !(p->d.n == 1 && sa == sb && (sa == 1 || sa == -1))) return 0;
+    s->st = 0;                                  /* no steps for the limits */
+    s->q = 1;
+    *x = *p;
+    if (integ(s, f, x, j, 0, 0, 1, 0) != 1) goto no;
+    e[0] = a; e[1] = b; in[0] = ia; in[1] = ib;
+    for (i = 0; i < 2; i++) {
+        rat_t *v = i ? x : av;
+        *v = *f;
+        if (in[i]) {
+            rconst(z, 0);
+            if (lv(s, v, j, z, 0, in[i], 1) != 1) goto no;
+        } else if (evalat(s, v, j, e[i]) != 1) goto no;
+    }
+    pneg(&av->n);
+    if (!raddinto(s, x, av)) goto no;
+    s->st = st;
+    rconst(z, 0);
+    return result(s, x, out, z, 0);
+no:
+    s->st = st;
+    return 0;
+}
+
+/* V under the rad bit, √(V), in r */
+static int radv(const rat_t *r, uint8_t j)
+{
+    const term_t *x;
+    uint8_t h;
+    for (h = 0; h < 2; h++)
+        for (x = (h ? &r->d : &r->n)->t; x < (h ? &r->d : &r->n)->t + (h ? &r->d : &r->n)->n; x++)
+            if (x->rad >> (RVAR + j) & 1) return 1;
+    return 0;
+}
+
+/* a √ whose radicand is negative all the way to the point (both sides when two-sided): not real */
+NOINLINE static uint8_t lneg(ps_t *s, const rat_t *f, uint8_t j, rat_t *a, int dir, int8_t inf)
+{
+    uint8_t top = s->top, k, vn, vd, bad = 0;
+    int8_t e;
+    int sg, v, l;
+    rat_t *x = get(s), *c = get(s), *d = get(s);
+    int va = radv(f, j);
+    for (k = 0; k < s->nk; k++)                 /* √(V) is no kernel: V < 0 at or beside the point */
+        if (s->ka[k]) va |= radv(s->ka[k], j);
+    if (va) {
+        if (inf) bad = inf < 0;
+        else if ((sg = nsign(a)) <= 1) bad = sg < 0 || (!sg && dir < 0);
+    }
+    for (k = 0; d && !bad && k < s->nk; k++) {
+        const rat_t *u = s->ka[k];
+        if (s->kf[k] != K_ROOT || s->kb[k] || !kdep(s, k, j) || hasrad(&u->n) || hasrad(&u->d) ||
+            (univ(&u->n) | univ(&u->d)) & ~(15u << 4 * j)) continue;
+        *x = *u;
+        if (inf) {
+            if (!atinf(s, c, x, j, &e) || (sg = nsign(c)) > 1) continue;
+            bad = (inf < 0 && e & 1 ? -sg : sg) < 0;
+        } else {
+            if (tfirst(s, d, &x->d, j, a, 7, &vd) != 1 || vd > 7 || tfirst(s, c, &x->n, j, a, 7, &vn) != 1 ||
+                vn > 7 || (sg = nsign(c)) > 1 || (v = nsign(d)) > 1) continue;
+            sg *= v;
+            l = (vn - vd) & 1 ? -sg : sg;
+            bad = dir > 0 ? sg < 0 : dir < 0 ? l < 0 : sg < 0 && l < 0;
+        }
+    }
+    s->top = top;
+    return bad;
+}
+
+/* the polynomial f of V may be 0 between a and b, ends too */
+NOINLINE static uint8_t zeroin(ps_t *s, const poly_t *f, uint8_t j, const rat_t *a, const rat_t *b)
+{
+    uint8_t top = s->top, i, bad = 0;
+    rat_t *x = get(s), *r = get(s), *fs = get(s);
+    fl_t fl;
+    get(s);
+    if (!get(s) || vdeg(f, j) == 0xFF) { s->top = top; return 1; }
+    if (vdeg(f, j)) {
+        flinit(&fl, fs);
+        x->n = *f;
+        bad = !fac(s, &fl, &x->n, 0);
+        for (i = 0; !bad && i < fl.n; i++)
+            if (vdeg(fl.f[i], j)) bad = vdeg(fl.f[i], j) == 1 ? !root(s, r, fl.f[i], j) || inside(s, r, a, b, 0) || inside(s, r, b, a, 0) : !noroot(fl.f[i], j);
+    }
+    s->top = top;
+    return bad;
+}
+
+/* a bar in f, or in the argument of one of its functions, may be 0 between a and b: a substitution's
+   F(b)-F(a) would step over that pole. A root under the bar is not looked at: 1/√(V) has an integral */
+NOINLINE static uint8_t polein(ps_t *s, const rat_t *f, uint8_t j, const rat_t *a, const rat_t *b)
+{
+    uint8_t top = s->top, i, k, m, nk = s->nk;
+    int8_t c;
+    const rat_t *g;
+    const term_t *x;
+    rat_t *w = get(s), *o = get(s);
+    if (!o) goto bad;
+    for (k = 0; k <= nk; k++) {
+        g = k < nk ? s->ka[k] : f;
+        if (!g || (k < nk && !kdep(s, k, j)) || isconst(&g->d) || hasrad(&g->d)) continue;
+        for (i = m = 0; i < nk; i++) if (vdeg(&g->d, KN(s, i)) && kdep(s, i, j)) m |= 1u << i;
+        if (!m) { if (zeroin(s, &g->d, j, a, b)) goto bad; continue; }
+        if (g->d.n == 1) {                      /* V²ln(V): V, then each function */
+            if (vdeg(&g->d, j)) { rconst(w, 1); w->n.t[0].mono = 1u << 4 * j; if (zeroin(s, &w->n, j, a, b)) goto bad; }
+            for (i = 0; i < nk; i++) {
+                if (!(m >> i & 1) || s->kf[i] == K_EXP) continue;
+                if (s->kf[i] == K_COS) { if (!cospos(s, s->ka[i], j, a, b)) goto bad; continue; }
+                if (s->kf[i] != K_LOG && s->kf[i] != K_LABS) goto bad;
+                for (c = -1; c < 2; c += 2) {   /* ln(1) = 0, and ln(abs(-1)) */
+                    *w = *s->ka[i];
+                    rconst(o, c);
+                    if (haskern(s, w, 0) || !raddinto(s, w, o) || zeroin(s, &w->n, j, a, b)) goto bad;
+                }
+            }
+        } else for (x = g->d.t; x < g->d.t + g->d.n; x++) {     /* e^(V)+1: all above 0 */
+            if (x->num < 0 || (x->mono >> 4 * j & 1)) goto bad;
+            for (i = 0; i < nk; i++) if (x->mono >> 4 * KN(s, i) & 15 && kdep(s, i, j) && s->kf[i] != K_EXP) goto bad;
+        }
+    }
+    s->top = top;
+    return 0;
+bad:
+    s->top = top;
+    return 1;
+}
+
+/* p is qshape()'s, its terms not needed: 150 bytes that calc2()'s frame must not hold (DESOLVE's deepest chain) */
+NOINLINE static int overroot(ps_t *s, const rat_t *p, uint8_t j)
+{
+    term_t U[3], R[7];
+    uint32_t m;
+    uint8_t h;
+    return qshape(s, p, j, &h, U, R, &m);
+}
+
 NOINLINE static uint8_t calc2(ps_t *s, uint8_t cmd, const char *name, uint8_t *out, rat_t *p, uint8_t j,
                               rat_t *a, rat_t *b, uint8_t o, int8_t inf, const rat_t *raw)
 {
@@ -7294,11 +8808,26 @@ NOINLINE static uint8_t calc2(ps_t *s, uint8_t cmd, const char *name, uint8_t *o
     int v;
     uint8_t n = 0, k = 0, nk = s->nk, ku = 0, pf, top0 = s->top;
 #ifdef NOLS
-    if (cmd == C_LIMIT || cmd == C_DOMINANTTERM || cmd == C_SUM || cmd == C_PRODUCT) return 0;
+    if (cmd == C_LIMIT || cmd == C_DOMINANTTERM || cmd == C_SUM || cmd == C_PRODUCT || cmd == C_FMIN || cmd == C_FMAX || cmd == C_ARCLEN) return 0;
 #endif
 #ifdef NOINT
     if (cmd == C_INTEGRAL) return 0;
 #endif
+    if (cmd == C_INTEGRAL && (v = ispec(s, p + 1, p, j, a, b))) {
+        rconst(r, 0);
+        if (v == 2) return result(s, p + 1, out, r, 0);
+        if (v != 3) stf(s, s->var[NV - 1 - j], SR_IANY, "$", "$", p, p + 1);
+        if (s->st) { if (a) ilim2(s, p + 1, j, a, b); else ic(s, p + 1, s->var[NV - 1 - j]); }
+        if (a && defint(s, p + 1, j, a, b, 1) != 1) return 0;
+        return result(s, p + 1, out, r, 0);
+    }
+    if (cmd == C_INTEGRAL && a && !qdom(s, j, a, b)) return 0;
+    if (cmd == C_INTEGRAL && uodd(s, p + 1, p, j)) {    /* before integ(): linearizing takes the nibbles */
+        rconst(r, 0);
+        if (s->st) { if (a) ilim2(s, p + 1, j, a, b); else ic(s, p + 1, s->var[NV - 1 - j]); }
+        if (a && defint(s, p + 1, j, a, b, 1) != 1) return 0;
+        return result(s, p + 1, out, r, 0);
+    }
 again:
     for (; k < nk; k++)                         /* √(P(V)): LIMIT at a point, INTEGRAL at P = aV+b */
         if (s->kf[k] == K_ROOT && cmd != C_LIMIT && dep(s, s->ka[k], j)) {
@@ -7310,14 +8839,38 @@ again:
     pf = cmd == C_INTEGRAL && s->st && !u && vdeg(&p->d, j) && !used(&p->n, vkern(s, j)) && vdeg(&p->n, j) != 0xFF && p->n.n;
     if (pf) pfsteps(s, p, j);
     if (cmd == C_LIMIT || cmd == C_DOMINANTTERM) {
+        if (cmd == C_LIMIT && !s->flip && (v = b ? nsign(b) : 0) <= 1 && lneg(s, p, j, a, v, inf)) return 0;
         n = clim(s, cmd, name, out, p, j, a, b, inf, raw);
         if (n || cmd != C_LIMIT) return n;
+        for (v = 0; v < s->nk && !(s->kf[v] == K_TAN && kdep(s, (uint8_t)v, j)); v++) ;
+        if (v < s->nk) {                        /* a pole of tan is a zero of cos: once more as sin/cos */
+            s->fn = C_TOSIN;
+            s->top = s->lt;
+            s->i = s->i0;
+            if (s->st) streset(s->st);
+            if (!expr(s, p) || !reduce(s, p)) return 0;
+            nk = s->nk;                         /* kernels kept: a's π */
+            if ((n = clim(s, cmd, name, out, p, j, a, b, inf, raw))) return n;
+        }
         s->top = s->lt;                         /* the other cases: f again, its steps over, the cancelling fraction's slots free */
         s->i = s->i0;
         if (s->st) streset(s->st);
         if (!expr(s, p) || !reduce(s, p)) return 0;
         v = b ? nsign(b) : 0;
-        if (!(n = lv(s, p, j, a, v, inf, 0))) return 0;
+        if (!(n = lv(s, p, j, a, v, inf, 0))) {
+            if (!inf) return 0;                 /* once more as V = ±1/t, t -> 0+ */
+            s->top = s->lt;
+            if (!(b = get(s))) return 0;
+            rconst(b, 1);
+            s->lt = s->top;
+            s->flip = s->var[NV - 1 - j]; s->fs = inf; inf = 0;
+            if (s->st) lflip(s, j);             /* the steps of the second pass are in t */
+            s->i = s->i0; s->nk = 0;
+            if (!expr(s, p) || !reduce(s, p)) return 0;
+            nk = s->nk; k = 0;
+            rconst(a, 0);
+            goto again;
+        }
         if (n == 1) return result(s, p, out, p + 1, inf != 0);
         return error(out, n == 4 ? "UNDEFINED" : n == 2 ? "+INFINITY" : "-INFINITY", name, "");
     }
@@ -7347,7 +8900,7 @@ again:
 #ifndef NOSTEPSX
     if (u && v == 1 && s->st) { stf(s, s->var[NV - 1 - j], SR_IUBACK, "$", "$", s->ka[ku], p + 1); if (a) ilim2(s, p + 1, j, a, b); else ic(s, p + 1, s->var[NV - 1 - j]); }
 #endif
-    if (v == 1 && a && defint(s, p + 1, j, a, b) != 1) return 0;  /* ln(X) from 0: improper, refused */
+    if (v == 1 && a && defint(s, p + 1, j, a, b, 1) != 1) return 0;  /* ln(X) from 0: improper, refused */
     if (v == 0 && cmd == C_INTEGRAL && !u) goto us;
     if (v != 1) return v == 2 ? error(out, "DOMAIN", name, "") : 0;
     if (!r->n.n) return result(s, p + 1, out, r, 0);
@@ -7370,14 +8923,20 @@ us:                                             /* no tabular answer: a u-substi
     if (s->st) streset(s->st);
     if (ipow(s, p + 1, p, j, a != 0)) stf(s, s->var[NV - 1 - j], SR_IANY, "$", "$", p, p + 1);
     else if (iasin(s, p + 1, p, j)) stf(s, s->var[NV - 1 - j], SR_IASIN, 0, "$", p + 1);
-    else if (!usub(s, p + 1, p, j, a != 0)) {
+    else if (!usub(s, p + 1, p, j, a != 0) && !iquad(s, p + 1, p, j) && !ipowm(s, p + 1, p, j, a != 0)) {
         if (s->q || cmd != C_INTEGRAL) return 0;
         s->q = 1;                               /* the rational ones left, with an irreducible quadratic: ln and tan⁻¹ */
         k = ku = 0; u = 0; nk = s->nk; n = 0;
         goto again;
     }
-    if (s->st) { if (a) ilim2(s, p + 1, j, a, b); else ic(s, p + 1, s->var[NV - 1 - j]); }
-    if (a && defint(s, p + 1, j, a, b) != 1) return 0;
+    if (s->st) { if (a) k = ilim2(s, p + 1, j, a, b); else ic(s, p + 1, s->var[NV - 1 - j]); }
+    if (a) {                                    /* p: the substitution ate it */
+        s->i = s->i0;
+        if (!expr(s, p) || !reduce(s, p)) return 0;
+        if (polein(s, p, j, a, b) && !overroot(s, p, j)) return 0;     /* 1/√U is over U, but integrable: F is continuous */
+    }
+    if (a && defint(s, p + 1, j, a, b, 1) != 1) return 0;
+    if (s->st && a && k) stf(s, s->var[NV - 1 - j], SR_IFD, "$,$", "$", a, b, p + 1);
     return result(s, p + 1, out, r, 0);
 }
 
@@ -7399,13 +8958,13 @@ NOINLINE static uint8_t calc(ps_t *s, uint8_t cmd, const char *name, uint8_t *ou
 #endif
     uint8_t imp = 0;
     uint8_t j, y = 0xFF, m, k, o = 1, lo, taylor = cmd == C_TAYLOR || cmd == C_SERIES;
-    int8_t inf = 0;
+    int8_t inf = 0, iend[2] = {0, 0};
     int v;
 
     s->fn = C_TOLN;
     s->q = 0;
     s->la = s->lb = 0;
-    s->kn = cmd == C_DERIV ? KX_NEST | KX_INV | KX_POW : cmd == C_INTEGRAL ? KX_NEST | KX_INV | KX_POW : cmd == C_LIMIT ? KX_INV | KX_POW : cmd == C_SUM ? KX_INV | KX_POW | KX_ALT : 0;
+    s->kn = cmd == C_DERIV ? KX_NEST | KX_INV | KX_POW : cmd == C_INTEGRAL ? KX_NEST | KX_INV | KX_POW : cmd == C_DERIVAT ? KX_NEST : cmd == C_LIMIT ? KX_INV | KX_POW : cmd == C_SUM ? KX_INV | KX_POW | KX_ALT : 0;
     if (!(p = get(s)) || !(q = get(s)) || !(r = get(s)) || !(w = get(s))) return 0;
 #ifndef NOSTEPSX
     st0 = s->i;
@@ -7428,6 +8987,7 @@ NOINLINE static uint8_t calc(ps_t *s, uint8_t cmd, const char *name, uint8_t *ou
         s->i++;
         if (!(e[m] = get(s))) return 0;
         if (!m && (cmd == C_LIMIT || cmd == C_DOMINANTTERM) && (inf = infty(s))) rconst(e[m], 0);
+        else if (cmd == C_INTEGRAL && (iend[m] = infty(s))) rconst(e[m], 0);
         else if (m == 1 && cmd == C_SUM && (inf = infty(s))) { if (inf < 0) goto bad; rconst(e[m], 0); }
         else if (!expr(s, e[m]) || !reduce(s, e[m])) return 0;
     }
@@ -7461,6 +9021,8 @@ NOINLINE static uint8_t calc(ps_t *s, uint8_t cmd, const char *name, uint8_t *ou
         for (k = 0; k < s->nk; k++)
             if ((s->kf[k] <= K_TAN || s->kf[k] >= K_ASIN) && s->ka[k] && (dep(s, s->ka[k], j) || (y != 0xFF && dep(s, s->ka[k], y))))
                 return error(out, "MODE", "USE RADIAN", "");
+    if (iend[0] || iend[1])
+        return m == 2 ? improper(s, out, p, j, e[0], iend[0], e[1], iend[1]) : 0;
     if (cmd >= C_INTEGRAL)
         return calc2(s, cmd, name, out, p, j, taylor ? c : e[0], taylor ? 0 : e[1], o, inf, raw);
     v = 0;
@@ -7528,7 +9090,13 @@ NOINLINE static uint8_t calc(ps_t *s, uint8_t cmd, const char *name, uint8_t *ou
             if (!drat(s, q, p, j)) return 0;
             *p = *q;
         }
-        if (cmd == C_DERIVAT && (v = evalat(s, p, j, c)) != 1) goto at;
+        if (cmd == C_DERIVAT) {                 /* only p and c are held: sin(u), e^(u) make room for sin(1) */
+            kfree(s, p, p, c, c);
+            s->gc = c;
+            v = evalat(s, p, j, c);
+            s->gc = 0;
+            if (v != 1) goto at;
+        }
         if (cmd == C_DERIVAT) stf(s, s->var[NV - 1 - j], SR_KAT, "@=$", "$", c, p);
     }
     return result(s, p, out, q, 0);
@@ -8284,6 +9852,30 @@ NOINLINE static void gfinal(ps_t *s, const uint8_t *out, uint8_t n)
 
 #endif
 
+/* numeric corners: 1 when two sides properly cross, or a turn can't be signed */
+NOINLINE static uint8_t crossed(ps_t *s, rat_t *const *a, rat_t *const *b, uint8_t m)
+{
+    uint8_t top = s->top, i, k, t, h, bad = 0;
+    int o[4];
+    rat_t *x = get(s), *y = get(s), *u = get(s), *v = get(s), *r = get(s);
+    for (k = 0; k < m; k++)
+        if (nsign(a[k]) > 1 || nsign(b[k]) > 1) { s->top = top; return 0; }     /* letters: as before */
+    if (!r) bad = 1;
+    for (i = 0; !bad && i < m; i++)
+        for (k = i + 2; !bad && k < m && !(!i && k == m - 1); k++) {
+            uint8_t e[4] = { i, (uint8_t)(i + 1), k, (uint8_t)((k + 1) % m) };
+            for (t = 0; t < 4; t++) {           /* each end against the other side */
+                const uint8_t P = e[t < 2 ? 0 : 2], Q = e[t < 2 ? 1 : 3], R = e[(t + 2) % 4];
+                h = !radd3(s, x, a[Q], a[P], 1) || !radd3(s, y, b[R], b[P], 1) ||
+                    !radd3(s, u, a[R], a[P], 1) || !radd3(s, v, b[Q], b[P], 1) || !cross(s, r, x, y, u, v);
+                if (h || (o[t] = nsign(r)) > 1) { bad = 1; break; }
+            }
+            if (!bad) bad = o[0] * o[1] < 0 && o[2] * o[3] < 0;
+        }
+    s->top = top;
+    return bad;
+}
+
 NOINLINE static uint8_t geo0(ps_t *s, uint8_t cmd, const char *name, uint8_t *out)
 {
     rat_t *a[MAXG], *b[MAXG], *c[5], *d[3], *p, *q, *r;
@@ -8409,11 +10001,23 @@ NOINLINE static uint8_t geo0(ps_t *s, uint8_t cmd, const char *name, uint8_t *ou
         if (cmd == C_AREA) {                    /* the shoelace, made positive */
             if ((v = nsign(p)) > 1) return 0;
             if (v < 0) pneg(&p->n);
+            if (!p->n.n && m > 3) {             /* 0 off one line: the sides cross, the halves cancel */
+                for (k = 1; k < m; k++)
+                    if (!radd3(s, a[k], a[k], a[0], 1) || !radd3(s, b[k], b[k], b[0], 1)) return 0;
+                for (k = 1; k < m; k++)
+                    for (i = k + 1; i < m; i++) {
+                        if (!cross(s, r, a[k], b[i], a[i], b[k])) return 0;
+                        if (r->n.n) return error(out, "DOMAIN", name, "");
+                    }
+            } else if (m > 3 && crossed(s, a, b, m)) return 0;
             break;
         }
         return rmulinto(s, q, r, 1) ? putpt(s, out, 0, p, q) : 0;
     case C_INCENTER:                            /* (|P1P2|P0 + |P2P0|P1 + |P0P1|P2)/perimeter */
         if (sg != G3(G_PT, G_PT, G_PT)) goto bad;
+        if (!radd3(s, p, a[1], a[0], 1) || !radd3(s, q, b[2], b[0], 1) || !rmulinto(s, p, q, 0) ||
+            !radd3(s, q, a[2], a[0], 1) || !radd3(s, r, b[1], b[0], 1) || !rmulinto(s, q, r, 0) || !radd3(s, p, p, q, 1)) return 0;
+        if (!p->n.n) return error(out, "NO SOLUTION", "COLLINEAR", "");
         rconst(p, 0); rconst(q, 0); rconst(r, 0);
         for (k = 0; k < 3; k++)                 /* the sides first: the points move below */
             if (!(c[k] = get(s)) || !dist2(s, c[k], a, b, (k + 1) % 3, (k + 2) % 3) || !sqrtinto(s, c[k]) ||
@@ -8442,6 +10046,7 @@ NOINLINE static uint8_t geo0(ps_t *s, uint8_t cmd, const char *name, uint8_t *ou
         return groot(s, name, out, 0, p);
     case C_CIRCLE:
         if (sg == G2(G_PT, G_NUM)) {            /* center, radius */
+            if (nsign(a[1]) < 0) return error(out, "DOMAIN", name, "");
             if (!rmulinto(s, a[1], a[1], 0)) return 0;
             return putcircle(s, out, a[0], b[0], a[1]);
         }
@@ -8541,24 +10146,186 @@ done:
 }
 #endif
 
+#ifdef NOSTEPSX
+#define rsq2(s, a, rb, rc, x, y, j)
+#else
+/* the squared equation l = r: the V² both sides share comes off first; lsteps does a linear one, psteps() the rest */
+NOINLINE static void rsqlin(ps_t *s, rat_t *l, rat_t *r, uint8_t j)
+{
+    uint8_t top = s->top, i, k, el;
+    rat_t *v = get(s);
+    term_t c[2], t;
+    if (!v) goto done;
+    stepa(s, SR_RSQ, 0, l, r);
+    for (k = 0; k < 2; k++) {
+        const poly_t *p = k ? &r->n : &l->n;
+        c[k].num = 0; c[k].den = 1;
+        for (i = 0; i < p->n; i++) if (p->t[i].mono == 2u << 4 * j && p->t[i].rad == 1) c[k] = p->t[i];
+    }
+    if (c[0].num && c[0].num == c[1].num && c[0].den == c[1].den) {
+        t = c[0]; t.num = -t.num;
+        if (!addterm(&l->n, &t) || !addterm(&r->n, &t)) { s->st[2] |= 2; goto done; }
+        v->n.n = 0; pconst(&v->d, 1);
+        addterm(&v->n, &c[0]);
+        if (c[0].num < 0) v->n.t[0].num = -v->n.t[0].num;
+        stepa(s, c[0].num < 0 ? SR_ADD : SR_SUB, v, l, r);
+    }
+    el = s->st[3]; s->st[3] = 0;                /* both sides are multiplied out already */
+    lsteps(s, l, r);
+    s->st[3] = el;
+done:
+    s->top = top;
+}
+
+/* o += sign × a × √(rad) */
+static int rsput(rat_t *o, const rat_t *a, uint32_t rad, int sign)
+{
+    uint8_t i;
+    term_t t;
+    for (i = 0; i < a->n.n; i++) {
+        t = a->n.t[i];
+        t.num *= sign; t.rad |= rad;
+        if (!addterm(&o->n, &t)) return 0;
+    }
+    return 1;
+}
+
+/* rsplit2()'s moves for a[0]√P + a[1]√Q + a[2] = 0, x = the P term squared, y = minus the Q term squared: one root alone,
+   square, and with a number left the other root alone and square again */
+NOINLINE static void rsq2(ps_t *s, const rat_t *a, uint32_t rb, uint32_t rc, const poly_t *x, const poly_t *y, uint8_t j)
+{
+    uint8_t top = s->top, i, w;
+    rat_t *l = get(s), *r = get(s), *u2 = get(s), *v2 = get(s), *c = get(s);
+    int sa, sb, sc, sg;
+    term_t t;
+    if (!s->st || s->st[2]) goto done;
+    if (!c || !a[0].n.n || !a[1].n.n) goto bad;
+    sa = a[0].n.t[0].num < 0 ? -1 : 1; sb = a[1].n.t[0].num < 0 ? -1 : 1;
+    sc = !a[2].n.n ? 0 : a[2].n.t[0].num < 0 ? -1 : 1;
+    w = sc ? sa == sc && sb != sc : sa < 0 && sb > 0;  /* the root to isolate: the one that leaves the number positive */
+    sg = w ? sb : sa;
+    u2->n = *x; v2->n = *y;
+    pneg(&v2->n);
+    if (w) { l->n = u2->n; u2->n = v2->n; v2->n = l->n; }
+    pconst(&u2->d, 1); pconst(&v2->d, 1);
+    pconst(&l->d, 1); pconst(&r->d, 1); pconst(&c->d, 1);
+    l->n.n = r->n.n = 0;
+    if (!rsput(l, a + w, w ? rc : rb, sg) || !rsput(r, a + !w, w ? rb : rc, -sg) || !rsput(r, a + 2, 0, -sg)) goto bad;
+    stepa(s, SR_RISO, 0, l, r);
+    l->n = u2->n; r->n = v2->n;
+    if (!sc) { rsqlin(s, l, r, j); goto done; }
+    c->n = a[2].n;                              /* u² = v² + 2C v√ + C² */
+    if (!mulinto(s, &c->n, &a[2].n)) goto bad;
+    for (i = 0; i < c->n.n; i++) if (!addterm(&r->n, &c->n.t[i])) goto bad;
+    u2->d = r->d;
+    {
+        rat_t *m = get(s);
+        if (!m) goto bad;
+        m->n = a[!w].n; pconst(&m->d, 1);
+        if (!mulinto(s, &m->n, &a[2].n)) goto bad;
+        t.num = 2; t.den = 1; t.mono = 0; t.rad = 1;
+        if (!scale(&m->n, &t) || !rsput(r, m, w ? rb : rc, 1)) goto bad;
+        stepa(s, SR_RSQ, 0, l, r);
+        /* 2C v√ = u² - v² - C², the root's side kept positive */
+        sg = m->n.n && m->n.t[0].num < 0 ? -1 : 1;
+        r->n = u2->n;
+        for (i = 0; i < v2->n.n; i++) { t = v2->n.t[i]; t.num = -t.num; if (!addterm(&r->n, &t)) goto bad; }
+        for (i = 0; i < c->n.n; i++) { t = c->n.t[i]; t.num = -t.num; if (!addterm(&r->n, &t)) goto bad; }
+        if (sg < 0) pneg(&r->n);
+        l->n.n = 0;
+        if (!rsput(l, m, w ? rb : rc, sg)) goto bad;
+        stepa(s, SR_RISO, 0, l, r);
+        l->n = v2->n;                           /* (2C v√)² = 4C² v² */
+        if (!mulinto(s, &l->n, &a[2].n) || !mulinto(s, &l->n, &a[2].n)) goto bad;
+        t.num = 4;
+        if (!scale(&l->n, &t)) goto bad;
+        m->n = r->n;
+        if (!mulinto(s, &r->n, &m->n)) goto bad;
+    }
+    rsqlin(s, l, r, j);
+    goto done;
+bad:
+    s->st[2] |= 2;
+done:
+    s->top = top;
+}
+#endif
+
+/* rsplit()'s two roots, x+y+C = 0 with x = A√P, y = B√Q: N := x²-y², or with M = C²+x²-y² and a C, M²-4C²x²,
+   so every root is one of N's and rok2() drops the others. t = A, B, C, P, Q, M, C²-x². 2, or 0 */
+NOINLINE static int rsplit2(ps_t *s, rat_t *p, uint8_t j, uint32_t rb, uint8_t kr, uint32_t rc, uint8_t kc, rat_t **t)
+{
+    rat_t *a = get(s);
+    poly_t *x, *y;
+    uint32_t r;
+    term_t z;
+    uint8_t i, k;
+    for (i = 0; i < 6; i++) if (!get(s)) return 0;
+    if (!a || !(x = tmp(s)) || !(y = tmp(s)) || !isconst(&p->d) || hasrad(&p->d)) return 0;
+    for (i = 0; i < 3; i++) rconst(a + i, 0);
+    for (i = 0; i < p->n.n; i++) {
+        r = p->n.t[i].rad & ~RNUM;
+        if (r && r != rb && r != rc) return 0;
+        p->n.t[i].rad &= RNUM;
+        if (!addterm(&a[r == rb ? 0 : r ? 1 : 2].n, &p->n.t[i])) return 0;
+    }
+    for (i = 3; i < 5; i++) {
+        k = i == 3 ? kr : kc;
+        if (k < s->nk) a[i] = *s->ka[k];
+        else { rconst(a + i, 1); a[i].n.t[0].mono = 1u << 4 * j; }
+    }
+    for (i = 0; i < 5; i++) {                   /* a root inside a root, or V in a kernel: N is no polynomial */
+        for (k = 0; k < a[i].n.n; k++) if (a[i].n.t[k].rad & ~RNUM) return 0;
+        for (k = 0; k < s->nk; k++) if (vdeg(&a[i].n, KN(s, k)) && kdep(s, k, j)) return 0;
+    }
+    *x = a[0].n; *y = a[1].n;                    /* x = x², y = -y² */
+    if (!mulinto(s, x, &a[0].n) || !mulinto(s, x, &a[3].n) || !mulinto(s, y, &a[1].n) || !mulinto(s, y, &a[4].n)) return 0;
+    pneg(y);
+    rsq2(s, a, rb, rc, x, y, j);
+    rconst(a + 5, 0); rconst(a + 6, 0);
+    a[6].n = a[2].n;
+    if (!mulinto(s, &a[6].n, &a[2].n)) return 0;
+    a[5].n = a[6].n;
+    for (i = 0; i < x->n; i++) if (!addterm(&a[5].n, &x->t[i])) return 0;
+    for (i = 0; i < y->n; i++) if (!addterm(&a[5].n, &y->t[i])) return 0;
+    p->n = a[5].n;
+    if (a[2].n.n) {                             /* M² - 4C²x² */
+        if (!mulinto(s, &p->n, &a[5].n)) return 0;
+        *y = a[6].n;
+        z.num = -4; z.den = 1; z.mono = 0; z.rad = 1;
+        if (!mulinto(s, y, x) || !scale(y, &z)) return 0;
+        for (i = 0; i < y->n; i++) if (!addterm(&p->n, &y->t[i])) return 0;
+    }
+    pneg(x);
+    for (i = 0; i < x->n; i++) if (!addterm(&a[6].n, &x->t[i])) return 0;
+    *t = a;
+    s->top -= 2;                                /* x, y */
+    return p->n.n && reduce(s, p) == 1 ? 2 : 0;
+}
+
 /* SOLVE(N=0,V) with N = A + B√P, √P its one root in V (√V, or the kernel
    √U, abs(S) with U = S²): N := A²-B²P, t = A, B, P, D for rok(). 1, t 0
-   when N has no root in V; 0 for two roots, or A²-B²P 0: √(X²)=X. */
+   when N has no root in V; 2 for two roots (rsplit2()); 0 for more, or N
+   then 0: √(X²)=X. */
 NOINLINE static int rsplit(ps_t *s, rat_t *p, uint8_t j, rat_t **t)
 {
     rat_t *a;
     poly_t *b;
-    uint32_t rb = 0, m;
-    uint8_t i, k, kr = 0;
+    uint32_t rb = 0, rc = 0, m;
+    uint8_t i, k, kr = 0, kc = 0;
     *t = 0;
     for (i = 0; i < p->n.n; i++) {
-        if (!(m = p->n.t[i].rad & ~(IMAG | RNUM)) || m == rb) continue;
+        if (!(m = p->n.t[i].rad & ~(IMAG | RNUM)) || m == rb || m == rc) continue;
         for (k = 0; k < s->nk && m != (uint32_t)1 << (RVAR + KN(s, k)); k++) ;
         if (m != (uint32_t)1 << (RVAR + j) && (k == s->nk || !dep(s, s->ka[k], j))) continue;
-        if (rb || (k < s->nk && s->kf[k] != K_ROOT)) return 0;
-        rb = m; kr = k;
+        if (rc || (k < s->nk && s->kf[k] != K_ROOT)) return 0;
+        if (rb) { rc = m; kc = k; }
+        else { rb = m; kr = k; }
     }
     if (!rb) return 1;
+    if (rc) {
+        return rsplit2(s, p, j, rb, kr, rc, kc, t);
+    }
     rsiso(s, p, rb);
     if (!(a = get(s)) || !get(s) || !get(s) || !get(s) || !(b = tmp(s))) return 0;
     rconst(a, 0); rconst(a + 1, 0);
@@ -8594,6 +10361,25 @@ NOINLINE static int rok(ps_t *s, const rat_t *t, uint8_t j, const rat_t *v)
     }
     s->top--;
     return g[3] && g[2] >= 0 && g[0] * g[1] <= 0;
+}
+
+/* v a root of rsplit2()'s N: 1 when x+y+C is 0 there, P and Q >= 0; 0 when not; -1 when that is not proved. N = 0
+   has made the squares right, so the signs are all that is left: x+C that of -y, and M that of -2xC */
+NOINLINE static int rok2(ps_t *s, const rat_t *t, uint8_t j, const rat_t *v)
+{
+    rat_t *w = get(s);
+    int g[7], x, y, xc;
+    uint8_t i;
+    for (i = 0; i < 7; i++) {
+        if (!w) return -1;
+        /* not evalat(): the kernels' arguments have taken its room from the pool; t[] holds none */
+        if (!hpoly(s, w, &t[i].n, j, v, 0) || dep(s, w, j) || (g[i] = nsign(w)) > 1) return -1;
+    }
+    s->top--;
+    if (g[3] < 0 || g[4] < 0) return 0;
+    x = g[3] ? g[0] : 0; y = g[4] ? g[1] : 0;
+    xc = x * g[2] >= 0 ? (x ? x : g[2]) : g[6] > 0 ? g[2] : g[6] < 0 ? x : 0;
+    return xc == -y && g[5] == -x * g[2];
 }
 
 /* gcd of a >= 0 and b */
@@ -8779,6 +10565,32 @@ NOINLINE static int absfix(ps_t *s, rat_t *p)
     return 1;
 }
 
+/* The zeros of the divisors reduce() cancelled: their factors in fl as poles of power 0, which flip no sign */
+NOINLINE static int holes(ps_t *s, fl_t *fl, uint8_t j)
+{
+    uint8_t e[MAXF], n0 = fl->n, i, k, h;
+    const term_t *x;
+    rat_t *d = get(s);
+    if (!d) return 0;
+    for (k = 0; k < n0; k++) e[k] = fl->e[k];
+    for (i = 0; i < s->nbar; i++) {
+        d->n = *s->bar[i];
+        for (h = 0; h < s->nk; h++)             /* abs(S) is 0 where S is */
+            if (s->kf[h] == K_ROOT && s->kb[h] && d->n.n == 1 && !d->n.t->mono &&
+                (d->n.t->rad & ~(IMAG | RNUM)) == (uint32_t)1 << (RVAR + KN(s, h))) { d->n = s->ka[h]->n; break; }
+        for (x = d->n.t; x < d->n.t + d->n.n; x++)
+            if (x->rad != 1 || x->mono & ~(15u << 4 * j)) return 0;
+        if (!fac(s, fl, &d->n, 1)) return 0;
+    }
+    for (k = 0; k < n0; k++) if (fl->e[k] != e[k]) fl->e[k] = e[k] | 0x80;
+    for (k = n0; k < fl->n; k++) {
+        for (i = 0; i < n0 && !same(fl->f[i], fl->f[k]); i++) ;
+        if (i < n0) { fl->e[i] |= 0x80; fl->f[k]->n = 0; }
+        else fl->e[k] = 0x80;
+    }
+    return 1;
+}
+
 /* SOLVE(A op B,V), op one of < > ≤ ≥ ≠ (the TI test tokens 6B..6F): p = A-B, a
    fraction in V alone with rational coefficients. A sign chart over the exact
    real roots of numerator and denominator, as fac() finds them: right of the
@@ -8786,7 +10598,7 @@ NOINLINE static int absfix(ps_t *s, rat_t *p)
    flips it. Atoms 2i (the interval left of root i) and 2i+1 (root i itself,
    in the set only where p is 0, never at a pole) are merged into runs:
    X<-2 or X>2, -1≤X≤3, X≠1, X=1. Everything is ALWAYS TRUE, nothing NO
-   SOLUTION. A factor cancelled by reduce() is lost (its hole too). */
+   SOLUTION. A factor cancelled by reduce() comes back from holes(). */
 NOINLINE static uint8_t ineq(ps_t *s, rat_t *p, uint8_t j, uint8_t op, uint8_t *out)
 {
     fl_t fl;
@@ -8810,6 +10622,7 @@ NOINLINE static uint8_t ineq(ps_t *s, rat_t *p, uint8_t j, uint8_t op, uint8_t *
         fl.f[k] = &r->n; fl.f[k + 1] = &r->d;
     }
     if (!fac(s, &fl, &p->n, 0) || (!isconst(&p->d) && !fac(s, &fl, &p->d, 1))) return 0;
+    if (s->nbar && !holes(s, &fl, j)) return 0;
     if (!(r = get(s))) return 0;
     for (k = 0; k < fl.n; k++) {
         if (!(m = vdeg(fl.f[k], j))) continue;
@@ -8990,10 +10803,10 @@ static int solvable(const rat_t *p, uint8_t ja, uint8_t jb)
 }
 
 #ifdef NOSTEPSX
-#define ssteps(s, v, g, j, o)
+#define ssteps(s, v, g, j, o, pw)
 #else
 /* two equations, one of them solvable for the unknown at nibble j (equation o+1): that, then put in the other */
-NOINLINE static void ssteps(ps_t *s, rat_t *v, rat_t *g, uint8_t j, uint8_t o)
+NOINLINE static void ssteps(ps_t *s, rat_t *v, rat_t *g, uint8_t j, uint8_t o, uint8_t pw)
 {
     uint8_t top = s->top;
     rat_t *p = get(s), *x = get(s), *z = get(s);
@@ -9002,7 +10815,7 @@ NOINLINE static void ssteps(ps_t *s, rat_t *v, rat_t *g, uint8_t j, uint8_t o)
     t.num = o + 1; t.den = 1; t.mono = 0; t.rad = 1;
     p->n.n = x->n.n = z->n.n = 0;
     addterm(&p->n, &t);
-    t.num = 1; t.mono = 1u << 4 * j;
+    t.num = 1; t.mono = (unsigned)pw << 4 * j;
     addterm(&x->n, &t);
     pconst(&p->d, 1); pconst(&x->d, 1); pconst(&z->d, 1);
     stepa(s, SR_NSOL, p, x, v);
@@ -9012,26 +10825,116 @@ done:
 }
 #endif
 
+/* X alone to the first power, times a number and powers of Y, and a number not 0 among the rest: X = rest/(cY^k),
+   where Y=0 is no solution */
+NOINLINE static int monosolve(const rat_t *p, uint8_t ja, uint8_t jb, rat_t *v)
+{
+    const term_t *x, *c = 0;
+    term_t t;
+    uint8_t num = 0;
+    if (!isconst(&p->d) || hasrad(&p->n)) return 0;
+    for (x = p->n.t; x < p->n.t + p->n.n; x++) {
+        if (x->mono & ~(15u << 4 * ja | 15u << 4 * jb)) return 0;
+        if (x->mono >> 4 * ja & 15) {
+            if (c || (x->mono >> 4 * ja & 15) != 1) return 0;
+            c = x;
+        } else if (!x->mono) num = 1;
+    }
+    if (!c || !num) return 0;
+    v->n.n = v->d.n = 0;
+    for (x = p->n.t; x < p->n.t + p->n.n; x++)
+        if (x != c) { t = *x; t.num = -t.num; if (!addterm(&v->n, &t)) return 0; }
+    t = *c; t.mono -= 1u << 4 * ja;
+    return addterm(&v->d, &t);
+}
+
+/* X only as cX², c a number, in both: v = X² from the one, g = what is left once it is put in the other */
+NOINLINE static int sqsolve(ps_t *s, rat_t *const *e, uint8_t ja, uint8_t jb, rat_t *v, rat_t *g)
+{
+    const term_t *x, *c[2] = { 0, 0 };
+    poly_t *f = tmp(s);
+    term_t t;
+    uint8_t i, o;
+    if (!f) return 0;
+    for (i = 0; i < 2; i++) {
+        if (!isconst(&e[i]->d) || hasrad(&e[i]->n)) return 0;
+        for (x = e[i]->n.t; x < e[i]->n.t + e[i]->n.n; x++) {
+            if (x->mono & ~(15u << 4 * ja | 15u << 4 * jb)) return 0;
+            if (x->mono >> 4 * ja & 15) {
+                if (x->mono != 2u << 4 * ja) return 0;
+                c[i] = x;
+            }
+        }
+    }
+    if (!c[o = 0] && !c[o = 1]) return 0;
+    v->n.n = 0; pconst(&v->d, 1);                               /* v = -(rest)/c */
+    t.num = c[o]->num < 0 ? c[o]->den : -c[o]->den; t.den = c[o]->num < 0 ? -c[o]->num : c[o]->num; t.mono = 0; t.rad = 1;
+    for (x = e[o]->n.t; x < e[o]->n.t + e[o]->n.n; x++)
+        if (x != c[o] && !addterm(&v->n, x)) return 0;
+    if (!scale(&v->n, &t)) return 0;
+    *g = *e[!o];
+    *f = v->n;
+    if (c[!o]) {                                                /* c' X² + rest' = c' v + rest' */
+        t = *c[!o]; t.mono = 0;
+        if (!scale(f, &t)) return 0;
+        g->n.n = 0;
+        for (x = e[!o]->n.t; x < e[!o]->n.t + e[!o]->n.n; x++)
+            if (x != c[!o] && !addterm(&g->n, x)) return 0;
+        for (x = f->t; x < f->t + f->n; x++) if (!addterm(&g->n, x)) return 0;
+    }
+    return 1 + o;
+}
+
+/* both equations are 0 at the pair */
+NOINLINE static int pairok(ps_t *s, rat_t *const *e, const uint8_t *uj, rat_t *const *v)
+{
+    uint8_t top = s->top, i, ok = 1;
+    rat_t *c = get(s);
+    for (i = 0; c && ok && i < 2; i++) {
+        *c = *e[i];
+        ok = evalat(s, c, uj[0], v[0]) == 1 && evalat(s, c, uj[1], v[1]) == 1 && !c->n.n;
+    }
+    s->top = top;
+    return c && ok;
+}
+
 NOINLINE static uint8_t nonlin(ps_t *s, uint8_t cmd, uint8_t *out, rat_t *const *e, const uint8_t *uj)
 {
     rat_t *v, *g, *r, *w, *vals[2];
     poly_t *a;
     fl_t fl;
     struct { int64_t re, im; uint8_t k; } key[MAXF], kt;
-    uint8_t ia, k, m, cnt = 0, lst, n, o = 0;
+    uint8_t ia, k, m, cnt = 0, lst, n, o = 0, sq = 0, any;
     if (s->nk || !isconst(&e[0]->d) || !isconst(&e[1]->d)) return 0;
     for (ia = 1; ia < 2; ia--) {                /* uj[1] first: the answer is then sorted by the first unknown */
         for (o = 0; o < 2 && !solvable(e[o], uj[ia], uj[1 - ia]); o++) ;
         if (o < 2) break;
     }
-    if (ia > 1) return 0;
-    if (!(v = get(s)) || !(g = get(s)) || !root(s, v, &e[o]->n, uj[ia])) return 0;
-    *g = *e[1 - o];
-    if (subst(s, g, uj[ia], v) != 1) return 0;
+    if (!(v = get(s)) || !(g = get(s))) return 0;
+    if (ia <= 1) {
+        if (!root(s, v, &e[o]->n, uj[ia])) return 0;
+        *g = *e[1 - o];
+        if (subst(s, g, uj[ia], v) != 1) return 0;
+    } else {
+        if (cmd != C_SOLVE) return 0;
+        for (ia = 1; ia < 2; ia--) {            /* XY=2: X = 2/Y */
+            for (o = 0; o < 2 && !monosolve(e[o], uj[ia], uj[1 - ia], v); o++) ;
+            if (o < 2) break;
+        }
+        if (ia <= 1) {
+            *g = *e[1 - o];
+            if (reduce(s, v) != 1 || subst(s, g, uj[ia], v) != 1) return 0;
+        } else {                                /* both in X² alone: the difference is Y's */
+            ia = 0;
+            if (!(o = sqsolve(s, e, uj[0], uj[1], v, g))) { ia = 1; if (!(o = sqsolve(s, e, uj[1], uj[0], v, g))) return 0; }
+            o--; sq = 1;
+        }
+    }
     a = &g->n;
-    ssteps(s, v, g, uj[ia], o);
+    ssteps(s, v, g, uj[ia], o, 1 + sq);
     vals[ia] = v; vals[1 - ia] = 0;
     if (!a->n) {                                /* the same equation twice: one is free */
+        if (sq) return 0;
         for (lst = 0; lst < 2; lst++)
             if ((n = putset(s, out, 0, uj, 2, vals, lst)) && (width(out, n, s->mp) <= SCR_WIDTH || lst)) return n;
         return 0;
@@ -9064,14 +10967,27 @@ NOINLINE static uint8_t nonlin(ps_t *s, uint8_t cmd, uint8_t *out, rat_t *const 
     if (!cnt) { if (s->st && fl.n) s->st[67] = 1; return error(out, "NO SOLUTION", "", ""); }
     vals[1 - ia] = r; vals[ia] = w;
     for (lst = 0; lst < 2; lst++) {
-        n = 0;
+        n = any = 0;
         for (k = 0; k < cnt; k++) {
+            int sg = 0;
             if (!root(s, r, fl.f[key[k].k], uj[1 - ia])) return 0;
             *w = *v;
             if (evalat(s, w, uj[1 - ia], r) != 1) return 0;
-            if (k) { if (n >= MAXOUT) return 0; out[n++] = lst ? T_LCOMMA : T_OR; }
-            if (!(n = putset(s, out, n, uj, 2, vals, lst))) return 0;
+            if (sq && w->n.n) {                             /* X = ±√(v), none for v < 0 */
+                if (!(sg = ksign(s, w))) return 0;
+                if (sg < 0) continue;
+                if (!sqrtinto(s, w)) return 0;
+                pneg(&w->n);
+            }
+            for (;;) {
+                if (!pairok(s, e, uj, vals)) return 0;
+                if (any++) { if (n >= MAXOUT) return 0; out[n++] = lst ? T_LCOMMA : T_OR; }
+                if (!(n = putset(s, out, n, uj, 2, vals, lst))) return 0;
+                if (sg <= 0) break;
+                pneg(&w->n); sg = 0;
+            }
         }
+        if (!any) { if (s->st) s->st[67] = 1; return error(out, "NO SOLUTION", "", ""); }
         if (width(out, n, s->mp) <= SCR_WIDTH || lst) return n;
     }
     return 0;
@@ -9125,6 +11041,226 @@ syntax:
     return error(out, "SYNTAX", name, "({A=B},{X})");
 }
 
+/* every term negative with even powers: never positive for real letters */
+static int neverpos(const poly_t *p)
+{
+    const term_t *x;
+    for (x = p->t; x < p->t + p->n; x++)
+        if (x->num > 0 || x->rad != 1 || x->mono & 0x111111u) return 0;
+    return p->n != 0;
+}
+
+#ifdef NOSTEPSX
+#define qfsteps(s, f, A, B, C, z, rnz) ((void)0)
+#else
+/* a at b + n, in brackets unless it is one term without a sign */
+static uint8_t qfput(ps_t *s, rat_t *a, uint8_t *b, uint8_t n)
+{
+    const term_t *x = a->n.t;                   /* bare: a number or one letter, so ² reaches all of it */
+    uint8_t br = a->n.n > 1 || (a->n.n && (x->num < 0 || x->den != 1 || x->rad != 1 ||
+                 (x->mono && (x->num != 1 || (x->mono & (x->mono - 1)) || !(x->mono & 0x111111u)))));
+    if (br) { if (n >= MAXOUT) return 0; b[n++] = T_LPAR; }
+    if (!(n = answer(s, a, b, n))) return 0;
+    if (br) { if (n >= MAXOUT) return 0; b[n++] = T_RPAR; }
+    return n;
+}
+
+/* the formula with letters: f = 0 first (moved, divided by 1/z), a, b, c, then b²-4ac */
+NOINLINE static void qfsteps(ps_t *s, const poly_t *f, rat_t *A, rat_t *B, rat_t *C, const term_t *z, uint8_t rnz)
+{
+    uint8_t top = s->top, b[MAXOUT + 8], n;
+    rat_t *d = get(s), *t = get(s);
+    term_t y;
+    if (!s->st || s->st[2]) goto done;
+    if (!t) goto bad;
+    d->n = *f; pconst(&d->d, 1); rconst(t, 0);
+    if (rnz) stepa(s, SR_MOVE, 0, d, t);
+    if (z->num != 1 || z->den != 1) {
+        rconst(t, 1); t->n.t[0].num = z->num < 0 ? -z->den : z->den; t->n.t[0].den = z->num < 0 ? -z->num : z->num;
+        if (!scale(&d->n, z)) goto bad;
+        {
+            rat_t *o = get(s);
+            if (!o) goto bad;
+            rconst(o, 0);
+            stepa(s, SR_DIV, t, d, o);
+        }
+    }
+    if (!(n = answer(s, A, b, 0)) || n >= MAXOUT) goto bad;
+    b[n++] = T_COMMA;
+    if (!(n = answer(s, B, b, n)) || n >= MAXOUT) goto bad;
+    b[n++] = T_COMMA;
+    if (!(n = answer(s, C, b, n))) goto bad;
+    stept(s, SR_QFORM, b, n, 0, 0);
+    *d = *B; *t = *A;
+    y.num = -4; y.den = 1; y.mono = 0; y.rad = 1;
+    if (!rmulinto(s, d, B, 0) || !rmulinto(s, t, C, 0) || !scale(&t->n, &y) || !raddinto(s, d, t)) goto bad;
+    if (!(n = qfput(s, B, b, 0)) || n > MAXOUT - 4) goto bad;
+    b[n++] = T_SQR; b[n++] = T_SUB; b[n++] = 0x34; b[n++] = T_MUL;
+    if (!(n = qfput(s, A, b, n)) || n >= MAXOUT) goto bad;
+    b[n++] = T_MUL;
+    if (!(n = qfput(s, C, b, n)) || n >= MAXOUT) goto bad;
+    b[n++] = T_EQ;
+    if (!(n = answer(s, d, b, n))) goto bad;
+    stept(s, SR_DNUM, 0, 0, b, n);
+    goto done;
+bad:
+    s->st[2] |= 2;
+done:
+    s->top = top;
+}
+#endif
+
+/* AV²+BV+C = 0 with letters, A's lead made positive and the three primitive: V = (-B∓√(B²-4AC))/(2A),
+   the half formula when B is even, ±√(-C·A)/A when there is no B */
+NOINLINE static uint8_t qform(ps_t *s, const poly_t *f, uint8_t j, uint8_t cmd, uint8_t rnz, uint8_t *out)
+{
+    rat_t *A = get(s), *B = get(s), *C = get(s), *D = get(s), *t = get(s);
+    term_t z = { 0 };
+    const term_t *x;
+    int32_t l = 1, g = 0;
+    uint8_t n = 0, k, half, one, bare;
+    if (!t || hasrad(f)) return 0;
+    for (k = 0; k < s->nk; k++)
+        if (s->kf[k] != K_PI) return 0;
+    slice(&A->n, f, 4 * j, 2); slice(&B->n, f, 4 * j, 1); slice(&C->n, f, 4 * j, 0);
+    pconst(&A->d, 1); pconst(&B->d, 1); pconst(&C->d, 1);
+    z.rad = 1; z.den = 1;
+    if (!A->n.n || !lg(&A->n, &l, &g) || !lg(&B->n, &l, &g) || !lg(&C->n, &l, &g) ||
+        !rset(&z, lead(&A->n)->num < 0 ? -l : l, g) || !scale(&A->n, &z) || !scale(&B->n, &z) || !scale(&C->n, &z))
+        return 0;
+    qfsteps(s, f, A, B, C, &z, rnz);
+    for (x = B->n.t; x < B->n.t + B->n.n && !(x->num & 1); x++) ;
+    half = x == B->n.t + B->n.n;
+    z.den = 1;
+    if (!B->n.n) {                              /* -C·A, not -C/A: a root of a quotient is refused */
+        *D = *C; pneg(&D->n);
+        if (!rmulinto(s, D, A, 0)) return 0;
+    } else {
+        if (half) { z.num = 1; z.den = 2; if (!scale(&B->n, &z)) return 0; z.den = 1; }
+        *D = *B; *t = *A; z.num = half ? -1 : -4;
+        if (!rmulinto(s, D, B, 0) || !rmulinto(s, t, C, 0) || !scale(&t->n, &z) || !raddinto(s, D, t)) return 0;
+    }
+    if (!D->n.n || (cmd == C_SOLVE && neverpos(&D->n) && isconst(&D->d)) || !sqrtinto(s, D)) return 0;
+    z.num = 2;
+    if (B->n.n) {
+        pneg(&B->n);
+        if (!half && !scale(&A->n, &z)) return 0;
+    }
+    x = A->n.t;                                 /* /2, /A, but /(2A) */
+    one = A->n.n == 1 && !x->mono && x->num == 1 && x->den == 1;
+    bare = A->n.n == 1 && x->rad == 1 && x->den == 1 && x->num > 0 &&
+           (!x->mono || (x->num == 1 && !(x->mono & (x->mono - 1)) && x->mono & 0x111111u));
+    for (k = 0; k < 2; k++) {
+        if (k) PUT(T_OR);
+        PUT(s->var[NV - 1 - j]); PUT(T_EQ);
+        if (B->n.n && !hasrad(&D->n)) {         /* the root came out whole: one fraction each */
+            if (!radd3(s, t, B, D, !k) || !rmulinto(s, t, A, 1) || !(n = answer(s, t, out, n))) return 0;
+            continue;
+        }
+        if (!B->n.n) {                          /* ±√/A, A divided in when a number */
+            *t = *D;
+            if (!k) pneg(&t->n);
+            if (isconst(&A->n) && !rmulinto(s, t, A, 1)) return 0;
+            if (!(n = answer(s, t, out, n))) return 0;
+            if (isconst(&A->n)) continue;
+        } else {
+            if (!one) PUT(T_LPAR);
+            if (!(n = answer(s, B, out, n))) return 0;
+            PUT(k ? T_ADD : T_SUB);
+            if (!(n = answer(s, D, out, n))) return 0;
+            if (one) continue;
+            PUT(T_RPAR);
+        }
+        PUT(T_DIV);
+        if (!bare) PUT(T_LPAR);
+        if (!(n = answer(s, A, out, n))) return 0;
+        if (!bare) PUT(T_RPAR);
+    }
+    if (s->st) stept(s, SR_PUTIN, 0, 0, out, n);
+    return n;
+}
+
+/* a candidate v: dropped, or "V=v" passes */
+NOINLINE static void rchk(ps_t *s, rat_t *v, uint8_t j, uint8_t bad)
+{
+    uint8_t top = s->top;
+    rat_t *x = get(s);
+    if (bad) stepa(s, SR_RBAD, v, 0, 0);
+    else if (x) { rconst(x, 1); x->n.t[0].mono = 1u << 4 * j; stepa(s, SR_ROK, v, x, v); }
+    s->top = top;
+}
+
+/* aV^4+bV^2+c that fac() cannot split: V² by the formula, then ±√ of each positive value. Over C,
+   V^4+(p/q)² has the four roots ±t±ti, t = √(p/2q). */
+NOINLINE static uint8_t biquad(ps_t *s, const poly_t *f, uint8_t j, uint8_t cx, uint8_t *out)
+{
+    int32_t c[3] = { 0, 0, 0 }, D, a, b, p, q;
+    const term_t *x;
+    term_t v, h;
+    rat_t *r = get(s), *w = get(s);
+    uint8_t n = 0, k, nr, e;
+    if (!w) return 0;
+    for (x = f->t; x < f->t + f->n; x++) {
+        e = x->mono >> 4 * j & 15;
+        if (x->mono != (unsigned)e << 4 * j || e & 1 || e > 4 || x->rad != 1 || x->den != 1 || x->num > 9999 || x->num < -9999) return 0;
+        c[e / 2] = x->num;
+    }
+    a = c[2]; b = c[1]; D = c[0];
+    if (a < 0) { a = -a; b = -b; D = -D; }
+    p = D;                                      /* c, a > 0 */
+    D = b * b - 4 * a * p;
+    v.mono = 0; v.rad = 1; v.den = 1;
+    if (cx) {                                   /* complex: only the pure V^4 + (p/q)² */
+        if (b || p <= 0 || (q = (int32_t)isqrt(a), q * q != a) || (b = (int32_t)isqrt(p), b * b != p)) return 0;
+        rconst(w, b); w->n.t[0].den = 2 * q;
+        if (reduce(s, w) != 1 || !sqrtinto(s, w) || w->n.n != 1 || !isconst(&w->d)) return 0;
+        {
+            int64_t u[3];
+            u[0] = a; u[1] = 0; u[2] = p;
+            nstep(s, SR_BIQ, u, 3, 0, 0);
+        }
+        h = w->n.t[0];
+        for (k = 0; k < 4; k++) {               /* by real part, then imaginary */
+            v = h; if (k < 2) v.num = -v.num;
+            r->n.n = 0; pconst(&r->d, 1);
+            if (!addterm(&r->n, &v)) return 0;
+            v = h; v.rad |= IMAG; if (!(k & 1)) v.num = -v.num;
+            if (!addterm(&r->n, &v)) return 0;
+            if (k) PUT(T_OR);
+            PUT(s->var[NV - 1 - j]); PUT(T_EQ);
+            if (!(n = putroot(s, r, out, n))) return 0;
+        }
+        stept(s, SR_QRES, 0, 0, out, n);
+        return n;
+    }
+    if (D <= 0 || !p) return 0;
+    nr = p < 0 ? 2 : b < 0 ? 4 : 0;             /* one value of V² positive, both, none */
+    if (!nr) return 0;
+    {
+        int64_t u[3];
+        u[0] = a; u[1] = b; u[2] = p;
+        nstep(s, SR_BIQ, u, 3, 0, 0);
+    }
+    for (k = 0; k < nr; k++) {                  /* -√big, -√small, √small, √big */
+        rconst(r, D);
+        if (!sqrtinto(s, r)) return 0;
+        if (nr == 4 && (k == 1 || k == 2)) pneg(&r->n);
+        v.num = -b;
+        if (b && !addterm(&r->n, &v)) return 0;
+        h.num = 1; h.den = 2 * a; h.mono = 0; h.rad = 1;
+        if (!scale(&r->n, &h)) return 0;
+        if (k) PUT(T_OR);
+        PUT(s->var[NV - 1 - j]); PUT(T_EQ);
+        if (k < nr / 2) PUT(T_NEG);
+        PUT(T_SQRT);
+        if (!(n = putroot(s, r, out, n))) return 0;
+        PUT(T_RPAR);
+    }
+    stept(s, SR_QRES, 0, 0, out, n);
+    return n;
+}
+
+
 /* The command's arguments are the entry now: expr [= expr | , expr]
    [, variable] [)]. The answer's length, SYMCE_ERR with the message written,
    or 0: past what SymCE can do. */
@@ -9136,9 +11272,17 @@ NOINLINE static uint8_t command(ps_t *s, uint8_t cmd, const char *name, uint8_t 
     struct { int64_t re, im; uint8_t k; } key[MAXF], kt;
     int32_t l = 1, g = 0;
     term_t f;
-    uint8_t n = 0, j = 0, k, m, cnt = 0, op = T_EQ, rnz = 0, rej = 0;
+    uint8_t n = 0, j = 0, k, m, cnt = 0, op = T_EQ, rnz = 0, rej = 0, two = 0;
     int c;
 
+#ifdef NOALG           /* engine_device.py's calculus build: DERIV and PARTFRAC are all it needs of command() */
+#ifdef NOSIDE
+    if (cmd != C_DERIV) return 0;
+#else
+    if (cmd != C_DERIV && cmd != C_PARTFRAC) return 0;
+#endif
+#endif
+    s->cx = cmd == C_EXPAND;
     if (!p || !expr(s, p)) return 0;
     if (cmd <= C_CSOLVE) {                      /* A=B, and SOLVE(A=B,V) all of it */
         op = (uint8_t)peek(s);
@@ -9169,6 +11313,10 @@ NOINLINE static uint8_t command(ps_t *s, uint8_t cmd, const char *name, uint8_t 
     }                                           /* none: j = 0, and every power is 0 */
     if (peek(s) == T_RPAR) s->i++;
     if (s->i != s->len || reduce(s, p) != 1 || (q && reduce(s, q) != 1)) return 0;
+    if (s->cx && s->nk) {                       /* i with a root, abs( or a function: not done */
+        for (k = 0; k < s->len; k++) if (s->in[k] == 0x2C)
+            for (m = 0; m < s->nk; m++) if (s->kf[m] != K_PI && s->kf[m] != K_E) return 0;
+    }
 
     if (cmd <= C_RIGHT || cmd == C_EXPAND || cmd == C_COMDENOM) return answer(s, p, out, 0);
 #ifdef NOSIDE
@@ -9177,7 +11325,7 @@ NOINLINE static uint8_t command(ps_t *s, uint8_t cmd, const char *name, uint8_t 
     if (cmd == C_PARTFRAC) return apart(s, p, j, out);
 #endif
     if (op != T_EQ) return (cmd != C_SOLVE || !s->nk || absfix(s, p)) ? ineq(s, p, j, op, out) : 0;
-    if (cmd == C_SOLVE) { if (!rsplit(s, p, j, &w)) return 0; }
+    if (cmd == C_SOLVE) { if (!(two = (uint8_t)rsplit(s, p, j, &w))) return 0; }
     else for (k = 0; k < s->nk; k++)            /* √(P(V)) is no polynomial in V: DERIV is calc()'s */
         if (s->kf[k] == K_ROOT && dep(s, s->ka[k], j)) return 0;
     if (cmd == C_DERIV) {
@@ -9276,13 +11424,24 @@ NOINLINE static uint8_t command(ps_t *s, uint8_t cmd, const char *name, uint8_t 
     if (!(m = vdeg(a, j)) && !isconst(a)) return 0;
     if (m == 1) { *fl.f[0] = *a; fl.e[0] = 1; fl.n = 1; }
     else if (m && m != 0xFF && m > 1 && s->st && cmd >= C_SOLVE && cmd <= C_POLYROOTS && (o = get(s))) { o->n = p->n; pconst(&o->d, 1); }
-    if (m != 1 && m && (m == 0xFF || !fac(s, &fl, a, 0))) return 0;
+    if (m == 2 && univ(a) == MULTI && (cmd == C_SOLVE || cmd == C_CSOLVE) && !w) {
+        if (!(r = get(s))) return 0;
+        r->n = *a;                              /* fac() may eat a; X²+Y²-25 it can't do */
+        if (!fac(s, &fl, a, 0)) return qform(s, &r->n, j, cmd, rnz, out);
+    } else if (m != 1 && m && (m == 0xFF || !fac(s, &fl, a, 0))) return 0;
     r = get(s);
+    if ((cmd == C_SOLVE || cmd == C_CSOLVE) && !w) {    /* one quadratic with letters, no root: the formula */
+        for (k = 0, m = 0, c = -1; k < fl.n; k++)
+            if (vdeg(fl.f[k], j)) { m++; c = k; }
+        if (m == 1 && vdeg(fl.f[c], j) == 2 && univ(fl.f[c]) == MULTI) return qform(s, fl.f[c], j, cmd, rnz, out);
+    }
+    if ((cmd == C_SOLVE || cmd == C_CSOLVE) && !w && !s->nk && fl.n == 1 && vdeg(fl.f[0], j) == 4 && univ(fl.f[0]) != MULTI)
+        return biquad(s, fl.f[0], j, cmd == C_CSOLVE, out);
     for (k = 0; k < fl.n; k++) {
         if (!(m = vdeg(fl.f[k], j))) continue;
         if (m == 1) {                           /* in order: real, then by real part */
             if (!r || !root(s, r, fl.f[k], j)) return 0;
-            if (w && (c = rok(s, w, j, r)) != 1) {  /* A+B√P squared: its extra roots out */
+            if (w && (c = two == 2 ? rok2(s, w, j, r) : rok(s, w, j, r)) != 1) {  /* squared: its extra roots out */
                 if (c) return 0;
                 if (k < 8) rej |= 1 << k;
                 continue;
@@ -9296,8 +11455,9 @@ NOINLINE static uint8_t command(ps_t *s, uint8_t cmd, const char *name, uint8_t 
         } else if (fl.split & 4 || univ(fl.f[k]) == MULTI || !noroot(fl.f[k], j)) return 0;
     }
     if (o) psteps(s, o, &fl, j, rnz || w, out);
-    for (k = 0; k < 8; k++)
-        if (rej >> k & 1 && root(s, r, fl.f[k], j)) stepa(s, SR_RBAD, r, 0, 0);
+    for (k = 0; k < 8 && k < fl.n; k++)         /* two roots: each candidate, checked or dropped */
+        if ((rej >> k & 1 || (two == 2 && s->st && vdeg(fl.f[k], j) == 1)) && root(s, r, fl.f[k], j))
+            rchk(s, r, j, rej >> k & 1);
     if (!cnt && cmd < C_CZEROS) { if (o && s->st) s->st[67] = 1; return error(out, "NO SOLUTION", "", ""); }
     if (cmd >= C_CZEROS) PUT(T_LBRACE);
     for (k = 0; k < cnt; k++) {
@@ -9774,18 +11934,29 @@ NOINLINE static uint8_t fxtwo(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned u
 {
     rat_t *sd[2] = { l, r }, *e[2], *xp[2], *cp[2], *w = get(s), *p = get(s), *q = get(s), *u = get(s), *v = get(s), *y = get(s);
     const term_t *t;
+    rat_t *num;
     term_t z;
     uint8_t i, k;
     for (i = 0; i < 2; i++) if (!(e[i] = get(s)) || !(xp[i] = get(s)) || !(cp[i] = get(s))) return 0;
     if (!y) return 0;
     for (i = 0; i < 2; i++) {
         t = sd[i]->n.t;
-        if (sd[i]->n.n != 1 || t->num != 1 || t->den != 1 || t->rad != 1 || !isconst(&sd[i]->d) || !t->mono) return 0;
+        if (sd[i]->n.n != 1 || t->num <= 0 || t->rad != 1 || !isconst(&sd[i]->d) || !t->mono) return 0;
         for (k = 0; k < s->nk && t->mono != 1u << 4 * KN(s, k); k++) ;
-        if (k == s->nk || !(used >> k & 1) || s->kf[k] != K_POW || !dep(s, s->kb[k], j) || vdeg(&s->kb[k]->n, j) != 1 || haskern(s, s->kb[k], 0)) return 0;
-        if (dep(s, s->ka[k], j) || haskern(s, s->ka[k], 0) || nsign(s->ka[k]) != 1 || isnum(s->ka[k], 1) || !mklog(s, y, s->ka[k], 0)) return 0;
-        *e[i] = *s->kb[k];
-        if (!rmulinto(s, e[i], y, 0)) return 0;                 /* (a X + b) ln(B) */
+        if (k == s->nk || !(used >> k & 1) || (s->kf[k] != K_POW && s->kf[k] != K_EXP)) return 0;
+        u = s->kf[k] == K_EXP ? s->ka[k] : s->kb[k];
+        if (!dep(s, u, j) || vdeg(&u->n, j) != 1 || haskern(s, u, 0)) return 0;
+        *e[i] = *u;
+        if (s->kf[k] == K_POW) {
+            if (dep(s, s->ka[k], j) || haskern(s, s->ka[k], 0) || nsign(s->ka[k]) != 1 || isnum(s->ka[k], 1) || !mklog(s, y, s->ka[k], 0)) return 0;
+            if (!rmulinto(s, e[i], y, 0)) return 0;             /* (a X + b) ln(B) */
+        }
+        if (t->num != t->den) {                                 /* c B^u: + ln(c) */
+            rconst(y, 1); y->n.t[0].num = t->num; y->n.t[0].den = t->den;
+            if (!(num = get(s))) return 0;
+            *num = *y;
+            if (!mklog(s, y, num, 0) || !raddinto(s, e[i], y)) return 0;
+        }
         fxsplit(e[i], j, xp[i], cp[i]);
     }
     xs(s, SR_XLNB, 0, e[0], e[1], j, 0, w);
@@ -9804,7 +11975,7 @@ NOINLINE static uint8_t fxtwo(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned u
     }
     if (!p->n.n) return 0;
     *q = *u;
-    if (!rmulinto(s, q, p, 1)) return 0;
+    if ((q->n.n || !lnplus(s, p)) && !rmulinto(s, q, p, 1)) return 0;    /* 0/(ln(2)-1) is 0 */
     z.num = z.den = 1; z.rad = 1; z.mono = 1u << 4 * j;
     fxt(y, &z);
     xs(s, SR_DIV, (rat_t *[]){ p, 0 }, y, q, j, 0, w);
@@ -10006,12 +12177,12 @@ static int64_t fxv(const rat_t *v, int *sg)
     return x;
 }
 
-typedef struct { int dg, p; uint8_t ak; } fm_t;         /* an angle in degrees (ak 0), or an arc form, and its period */
+typedef struct { int dg, p; uint8_t ak, ci; } fm_t;     /* an angle in degrees (ak 0), or an arc form of c[ci], and its period */
 typedef struct {
     ps_t *s;
     rat_t *u, *th, *lx, *c0, *av, *c;                      /* an angle; the unknown; the number in the argument, b; f(c) of an arc */
     fm_t all[6];
-    uint8_t na, f, arcok;
+    uint8_t na, f, arcok, nc;
     int bn, bd;                                         /* the argument is bX + c0, b = bn/bd */
     unsigned pm;                                        /* the mono of π, 0 in degrees */
 } tr_t;
@@ -10067,7 +12238,7 @@ NOINLINE static uint8_t fxst(tr_t *t, uint16_t rule, const fm_t *it, uint8_t cnt
             pp = it[i].p * (x ? t->bd : 1); qq = (x ? iabs(t->bn) : 1) * (s->deg ? 1 : 180);
             g = gcd(pp, qq); pp /= g; qq /= g;
         }
-        if (!(n = fxfam(s, eb, n, lhs, x ? t->av : t->th, it[i].ak, t->f, t->c, pp, qq))) return 0;
+        if (!(n = fxfam(s, eb, n, lhs, x ? t->av : t->th, it[i].ak, t->f, t->c + it[i].ci, pp, qq))) return 0;
     }
     if (rule && s->st && !s->st[2]) stept(s, rule, 0, 0, eb, n);
     if (copy) for (i = 0; i < n; i++) copy[i] = eb[i];
@@ -10084,21 +12255,22 @@ NOINLINE static uint8_t fxval(tr_t *t, int32_t vn, int32_t vd, int32_t vr)
     term_t z;
     if (f != K_TAN && vn * vn * vr > vd * vd) { if (s->st && !s->st[2]) stept(s, SR_CYRNG, 0, 0, 0, 0); return 2; }
     a = fxang(f, vn, vd, vr);
-    pr.p = 0; pr.ak = 0;
+    pr.p = 0; pr.ak = 0; pr.ci = 0;
     if (a == 999) {                                     /* an arcsin form, when the angle is the unknown */
-        if (!t->arcok) return 0;
+        if (!t->arcok || t->nc == 2) return 0;
         z.num = vn; z.den = vd; z.mono = 0; z.rad = (uint32_t)vr;
-        fxt(t->c, &z);
-        pr.dg = 0; pr.ak = 1;
+        fxt(t->c + t->nc, &z);
+        pr.dg = 0; pr.ak = 1; pr.ci = t->nc;
         p = f == K_TAN ? 180 : 360;
         nf = np = f == K_TAN ? 1 : 2;
         fam[0].dg = two[0].dg = 0; fam[0].ak = two[0].ak = 1; fam[0].p = fam[1].p = two[0].p = p;
         fam[1].dg = two[1].dg = 0; fam[1].ak = two[1].ak = f == K_SIN ? 2 : 3; two[1].p = p;
+        fam[0].ci = fam[1].ci = two[0].ci = two[1].ci = t->nc++;
     } else {
         pr.dg = a;
         nf = fxfams(f, a, o, &p);
         np = f == K_TAN || o[0] == o[1] ? 1 : 2;
-        for (i = 0; i < 2; i++) { two[i].dg = fam[i].dg = o[i]; two[i].ak = fam[i].ak = 0; two[i].p = fam[i].p = p; }
+        for (i = 0; i < 2; i++) { two[i].dg = fam[i].dg = o[i]; two[i].ak = fam[i].ak = 0; two[i].ci = fam[i].ci = 0; two[i].p = fam[i].p = p; }
     }
     if (t->na + nf > 6) return 0;
     if (!fxst(t, SR_CYIS + f - K_SIN, &pr, 1, 0, 0, 0)) return 0;
@@ -10123,7 +12295,479 @@ NOINLINE static uint8_t fxfp(tr_t *t, uint8_t i, rat_t *y)
 /* the rest of the scratch values, taken late: a quadratic's factoring needs the pool before them */
 NOINLINE static uint8_t fxget(ps_t *s, tr_t *t)
 {
-    return (t->th = get(s)) && (t->lx = get(s)) && (t->av = get(s)) && (t->c = get(s));
+    return (t->th = get(s)) && (t->lx = get(s)) && (t->av = get(s)) && (t->c = get(s)) && get(s);     /* c[2] */
+}
+
+/* two factors can share angles: a family inside another goes */
+static void fxdrop(tr_t *t)
+{
+    uint8_t i, m, k;
+    for (i = 0; i < t->na; i++)
+        for (m = 0; m < t->na; m++)
+            if (m != i && !t->all[i].ak && !t->all[m].ak && !(t->all[m].p % t->all[i].p) && !((t->all[m].dg - t->all[i].dg) % t->all[i].p)) {
+                for (t->na--, k = m; k < t->na; k++) t->all[k] = t->all[k + 1];
+                if (m < i) i--;
+                m--;
+            }
+}
+
+/* "Set e equal to 0: e=0" */
+NOINLINE static void fxzero(ps_t *s, rat_t *e)
+{
+    uint8_t b[MAXOUT + 2], n;
+    if (!s->st || s->st[2]) return;
+    if (!(n = answer(s, e, b, 0)) || n > MAXOUT - 2) { s->st[2] |= 2; return; }
+    b[n] = T_EQ; b[n + 1] = 0x30;
+    stept(s, SR_ZERO, b, n, b, n + 2);
+}
+
+/* sin(X)(2cos(X)-1)=0: the factor c taken out of d, rest left */
+NOINLINE static void fxfacstep(ps_t *s, rat_t *c, rat_t *rest)
+{
+    uint8_t b[MAXOUT], n;
+    if (!s->st || s->st[2]) return;
+    if (!(n = answer(s, c, b, 0)) || n >= MAXOUT) goto bad;
+    b[n++] = T_LPAR;
+    if (!(n = answer(s, rest, b, n)) || n > MAXOUT - 3) goto bad;
+    b[n++] = T_RPAR; b[n++] = T_EQ; b[n++] = 0x30;
+    stept(s, SR_FACTOR, 0, 0, b, n);
+    return;
+bad:
+    s->st[2] |= 2;
+}
+
+/* fxpair()'s factoring: d = l - r */
+NOINLINE static int fxcommon(ps_t *s, const rat_t *d, rat_t *l, rat_t *r, unsigned *used, uint8_t i, uint8_t q, uint8_t *z)
+{
+    const term_t *x;
+    term_t y;
+    unsigned m = 0, es = 15, ec = 15, e, rest = 0;
+    uint8_t moved = r->n.n != 0;
+    for (x = d->n.t; x < d->n.t + d->n.n; x++) {
+        e = x->mono >> 4 * KN(s, i) & 15; if (e < es) es = e;
+        e = x->mono >> 4 * KN(s, q) & 15; if (e < ec) ec = e;
+    }
+    if (!es && !ec) return 0;
+    l->n.n = 0; pconst(&l->d, 1);
+    for (x = d->n.t; x < d->n.t + d->n.n; x++) {
+        y = *x;
+        y.mono -= es << 4 * KN(s, i) | ec << 4 * KN(s, q);
+        m |= y.mono;
+        if (!addterm(&l->n, &y)) return 0;
+    }
+    rconst(r, 0);
+    if (m >> 4 * KN(s, i) & 15) rest = 1u << i;
+    if (m >> 4 * KN(s, q) & 15) { if (rest) return 0; rest = 1u << q; }
+    *used = rest ? rest : 1u << i;
+    *z = (es != 0) | (ec != 0) << 1;
+    if (moved) stepa(s, SR_MOVE, 0, (rat_t *)d, r);
+    if (rest) {                                 /* r: the common factor, for the print only */
+        rconst(r, 1); r->n.t[0].mono = es << 4 * KN(s, i) | ec << 4 * KN(s, q);
+        fxfacstep(s, r, l);
+        rconst(r, 0);
+    }
+    return 1;
+}
+
+/* sin(U) and cos(U) in one equation. a sin(U) + b cos(U) = 0 is tan(U) = -b/a: cos(U) = 0 is no root of it, the two
+   are never both 0. Else the sin and cos in every term come out as factors (*z bit 0 sin(U) = 0, bit 1 cos(U) = 0) and
+   what is left has one of the two. l, r and used become what is left to solve. 0 when it is neither. */
+NOINLINE static int fxpair(ps_t *s, rat_t *l, rat_t *r, unsigned *used, uint8_t *z)
+{
+    rat_t *d = get(s), *c = get(s);
+    const term_t *x, *a = 0, *b = 0;
+    int32_t vn, vd, g;
+    uint32_t vr;
+    uint8_t k, i = 0xFF, q = 0xFF;
+    for (k = 0; k < s->nk; k++)
+        if (*used >> k & 1) {
+            if (s->kf[k] == K_SIN && i == 0xFF) i = k;
+            else if (s->kf[k] == K_COS && q == 0xFF) q = k;
+            else return 0;
+        }
+    if (!c || i == 0xFF || q == 0xFF || !same(&s->ka[i]->n, &s->ka[q]->n) || !same(&s->ka[i]->d, &s->ka[q]->d)) return 0;
+    if (!isconst(&l->d) || !isconst(&r->d) || !fxdiff(d, l, r) || !d->n.n) return 0;
+    for (x = d->n.t; x < d->n.t + d->n.n; x++)
+        if (x->mono == 1u << 4 * KN(s, i)) a = x;
+        else if (x->mono == 1u << 4 * KN(s, q)) b = x;
+    if (d->n.n != 2 || !a || !b) return fxcommon(s, d, l, r, used, i, q, z);
+    if (a->rad > 255 || b->rad > 255 || (a->rad != 1 && b->rad != 1 && a->rad != b->rad)) return 0;
+    if (a->num > 999 || a->num < -999 || b->num > 999 || b->num < -999 || a->den > 999 || b->den > 999) return 0;
+    vr = a->rad == b->rad ? 1 : a->rad * b->rad;          /* √b/√a = √(ab)/a */
+    vn = -b->num * a->den;
+    vd = b->den * a->num * (int32_t)(a->rad == b->rad ? 1 : a->rad);
+    if (vd < 0) { vn = -vn; vd = -vd; }
+    g = gcd(vn < 0 ? -vn : vn, vd); vn /= g; vd /= g;
+    if (vr > 255 || !kvar(s, l, K_TAN, s->ka[i], 0)) return 0;
+    rconst(r, vn); r->n.t[0].den = vd; r->n.t[0].rad = vr;
+    rconst(c, 1); c->n.t[0].mono = 1u << 4 * KN(s, q);
+    stepa(s, SR_DIV, c, l, r);
+    for (k = 0; !(l->n.t[0].mono >> 4 * KN(s, k) & 15); k++) ;
+    *used = 1u << k;
+    return 1;
+}
+
+/* ---- what fxtrig() alone refuses: identities, a denominator, higher powers, a sin + b cos = c ---- */
+
+#endif
+/* a divisor that is no number: where it is 0 the entry is undefined */
+NOINLINE static int fxbar(ps_t *s, const rat_t *f)
+{
+    unsigned m = 0;
+    uint8_t k, v = 0;
+    rat_t *c;
+    for (k = 0; k < f->n.n; k++) { m |= f->n.t[k].mono; v |= (f->n.t[k].rad & ~(IMAG | RNUM)) != 0; }    /* √( and abs( too */
+    for (k = 0; k < s->nk; k++) if (s->kf[k] == K_PI) m &= ~(15u << 4 * KN(s, k));
+    if (!m && !v) return 1;
+    for (k = 0; k < s->nbar; k++) if (same(s->bar[k], &f->n)) return 1;
+    if (s->nbar == 4 || !(c = keep(s, f))) return 0;
+    s->bar[s->nbar++] = &c->n;
+    return 1;
+}
+#if !defined(NODESOLVE) && !defined(NOSTEPSX)
+
+/* v = sin(dg degrees), dg >= 0; 0 where it is not a plain value */
+static int fxsinv(term_t *v, int dg)
+{
+    uint8_t g = (dg %= 360) >= 180, i;
+    if (g) dg -= 180;
+    i = (uint8_t)(dg / 15);
+    if (dg % 15 || !sd_[i]) return 0;
+    v->num = g ? -sn_[i] : sn_[i]; v->den = sd_[i]; v->mono = 0; v->rad = sr_[i];
+    return 1;
+}
+
+/* the angle dg of U is outside the entry's domain: 1, inside: 0, not known: 2. nb: the nibbles of sin U, cos U,
+   tan U (24: none); tan U makes cos U = 0 one of them. A divisor with tan is taken times cos^(its degree). */
+NOINLINE static int fxout(ps_t *s, int dg, const uint8_t *nb, rat_t *w)
+{
+    term_t sv, cv, v;
+    const term_t *x;
+    uint8_t i, a, b, e, m;
+    if (!fxsinv(&sv, dg) || !fxsinv(&cv, dg + 90)) return 2;
+    if (nb[2] != 24 && !cv.num) return 1;
+    for (i = 0; i < s->nbar; i++) {
+        const poly_t *p = s->bar[i];
+        m = 0;
+        for (x = p->t; x < p->t + p->n; x++) if (nb[2] != 24 && (e = x->mono >> nb[2] & 15) > m) m = e;
+        w->n.n = 0;
+        for (x = p->t; x < p->t + p->n; x++) {
+            unsigned left = x->mono;
+            a = b = e = 0;
+            if (nb[0] != 24) { a = left >> nb[0] & 15; left &= ~(15u << nb[0]); }
+            if (nb[1] != 24) { b = left >> nb[1] & 15; left &= ~(15u << nb[1]); }
+            if (nb[2] != 24) { e = left >> nb[2] & 15; left &= ~(15u << nb[2]); }
+            if (left || x->rad & ~RNUM) return 2;
+            a += e; b += m - e;
+            if ((a && !sv.num) || (b && !cv.num)) continue;
+            v = *x; v.mono = 0;
+            while (a--) if (!rmul(&v, &v, &sv)) return 2;
+            while (b--) if (!rmul(&v, &v, &cv)) return 2;
+            if (!addterm(&w->n, &v)) return 2;
+        }
+        if (!w->n.n) return 1;
+    }
+    return 0;
+}
+
+/* the families without the angles outside the domain */
+NOINLINE static int fxdom(tr_t *t, const uint8_t *nb, rat_t *w)
+{
+    ps_t *s = t->s;
+    fm_t in[6], m;
+    uint8_t n = t->na, i, k, bad, na = 0, o;
+    int dg, q;
+    for (i = 0; i < n; i++) in[i] = t->all[i];
+    for (i = 0; i < n; i++) {
+        m = in[i];
+        if (m.ak) {                             /* an arc's sin and cos are not 0: only such a divisor is safe */
+            for (k = 0; k < s->nbar; k++) {
+                const poly_t *p = s->bar[k];
+                unsigned in3 = 0;
+                for (o = 0; o < 3; o++) if (nb[o] != 24) in3 |= 15u << nb[o];
+                if (p->n != 1 || p->t->rad & ~RNUM || p->t->mono & ~in3) return 0;
+            }
+        } else {
+            for (bad = 0, dg = m.dg; dg < m.dg + 360; dg += m.p) {
+                if ((o = (uint8_t)fxout(s, dg % 360, nb, w)) == 2) return 0;
+                bad += o;
+            }
+            if (bad) {
+                q = m.p;
+                for (dg = m.dg; dg < m.dg + 360; dg += q) {
+                    if (fxout(s, dg % 360, nb, w)) continue;
+                    if (na == 6) return 0;
+                    m.dg = dg % 360; m.p = 360;
+                    t->all[na++] = m;
+                }
+                continue;
+            }
+        }
+        if (na == 6) return 0;
+        t->all[na++] = m;
+    }
+    t->na = na;
+    return 1;
+}
+
+/* Two families that share angles, neither inside the other: the one with the longer period in parts of the
+   common period, without the parts the other has. So each angle is said once: πN/3 or π/2+πN. */
+static void fxapart(tr_t *t)
+{
+    fm_t a = t->all[0], b = t->all[1], m;
+    int g = (int)gcd(a.p, b.p), q, len, k;
+    if (g == a.p || g == b.p || (a.dg - b.dg) % g) return;
+    if (a.p > b.p) { m = a; a = b; b = m; }
+    q = a.p / g;
+    if (q > 6) return;                              /* they fit t->all: q - 1 parts and the other */
+    len = b.p * q;
+    t->all[0] = a;
+    for (t->na = 1, k = 0; k < q; k++) {
+        m = b; m.dg += k * b.p; m.p = len;
+        if ((m.dg - a.dg) % a.p) t->all[t->na++] = m;
+    }
+}
+
+/* f(aX) = f(bX): cos: aX = ±bX + 2πN; sin: aX = bX + 2πN or π - bX + 2πN. In U = LX the angles are whole degrees. */
+NOINLINE static int fxsame(tr_t *t, const rat_t *d, uint8_t j)
+{
+    ps_t *s = t->s;
+    const term_t *x = d->n.t, *a;
+    int v[2], m1, m2, len;
+    uint8_t i, k, h[2], f;
+    if (d->n.n != 2 || x[0].num != -x[1].num || x[0].den != x[1].den || x[0].rad != x[1].rad) return 0;
+    for (i = 0; i < 2; i++) {
+        for (k = 0; k < s->nk && x[i].mono != 1u << 4 * KN(s, k); k++) ;
+        if (k == s->nk || (s->kf[k] != K_SIN && s->kf[k] != K_COS) || !isconst(&s->ka[k]->d) || s->ka[k]->n.n != 1) return 0;
+        a = s->ka[k]->n.t;
+        if (a->mono != 1u << 4 * j || a->den != 1 || a->rad != 1 || a->num < 1 || a->num > 30) return 0;
+        h[i] = s->kf[k]; v[i] = (int)a->num;
+    }
+    f = h[0];
+    if (h[1] != f || v[0] == v[1]) return 0;
+    m1 = v[0] > v[1] ? v[0] - v[1] : v[1] - v[0];
+    m2 = v[0] + v[1];
+    len = m1 / (int)gcd(m1, m2) * m2;
+    if (len > 360 || !fxget(s, t)) return 0;
+    t->f = f; t->bn = len; t->bd = 1; t->arcok = 0;
+    t->c0->n.n = 0;
+    t->all[0].dg = 0; t->all[0].p = 360 * (len / m1);
+    t->all[1].dg = f == K_SIN ? 180 * (len / m2) : 0; t->all[1].p = 360 * (len / m2);
+    t->all[0].ak = t->all[1].ak = t->all[0].ci = t->all[1].ci = 0;
+    t->na = 2;
+    fxapart(t);
+    return 1;
+}
+
+/* a sin U + b cos U + c = 0, c not 0: R sin(U + φ) = -c, tan φ = b/a. 0 unless φ and the arcsine are exact. */
+NOINLINE static int fxphase(tr_t *t, const term_t *a, const term_t *b, const term_t *c)
+{
+    term_t ia, q, cp;
+    int ph, th, u[2];
+    int32_t g;
+    uint8_t i;
+    rinv(&ia, a);
+    if (a->rad != 1) {                          /* 1/(n√r/d) = d√r/(nr) */
+        g = gcd(ia.num, (int32_t)a->rad);
+        ia.num /= g; ia.den *= a->rad / g; ia.rad = a->rad;
+    }
+    ia.mono = 0; q.mono = 0;
+    if (!rmul(&q, b, &ia) || (ph = fxang(K_TAN, q.num, q.den, (int32_t)q.rad)) == 999 || !fxsinv(&cp, 90 - (int)iabs(ph))) return 0;
+    if (a->num < 0) ph += 180;
+    ia.num = iabs(ia.num);
+    if (!rmul(&q, c, &ia) || !rmul(&q, &q, &cp)) return 0;
+    q.num = -q.num;
+    if ((int64_t)q.num * q.num * q.rad > (int64_t)q.den * q.den) return 1;       /* |sin| > 1 */
+    if ((th = fxang(K_SIN, q.num, q.den, (int32_t)q.rad)) == 999) return 0;
+    u[0] = (th - ph + 720) % 360;
+    u[1] = (180 - th - ph + 720) % 360;
+    for (i = 0; i < (u[0] == u[1] ? 1 : 2); i++) {
+        if (t->na == 6) return 0;
+        t->all[t->na].dg = u[i]; t->all[t->na].p = 360; t->all[t->na].ak = t->all[t->na].ci = 0;
+        t->na++;
+    }
+    return 1;
+}
+
+/* every term of p, its tan^e as sin^e cos^(m-e), m the highest; w is scratch */
+NOINLINE static int fxntan(poly_t *p, const uint8_t *nb, poly_t *w)
+{
+    const term_t *x;
+    term_t v;
+    uint8_t m = 0, e;
+    for (x = p->t; x < p->t + p->n; x++) if ((e = x->mono >> nb[2] & 15) > m) m = e;
+    w->n = 0;
+    for (x = p->t; x < p->t + p->n; x++) {
+        v = *x;
+        e = v.mono >> nb[2] & 15;
+        if ((v.mono >> nb[0] & 15) + e > 14 || (v.mono >> nb[1] & 15) + m - e > 14) return 0;
+        v.mono -= (unsigned)e << nb[2];
+        v.mono += (unsigned)e << nb[0];
+        v.mono += (unsigned)(m - e) << nb[1];
+        if (!addterm(w, &v)) return 0;
+    }
+    *p = *w;
+    return 1;
+}
+
+/* p's sin or cos (nibble from, in even powers only) as 1 - the other² (nibble to); w is scratch */
+NOINLINE static int fxpyth(poly_t *p, uint8_t from, uint8_t to, poly_t *w)
+{
+    const term_t *x;
+    term_t v, z;
+    uint8_t h, i;
+    int32_t c;
+    w->n = 0;
+    for (x = p->t; x < p->t + p->n; x++) {
+        h = (x->mono >> from & 15) / 2;
+        if ((x->mono >> to & 15) + 2 * h > 14) return 0;
+        for (c = 1, i = 0; i <= h; i++) {                       /* (1 - f²)^h */
+            v = *x;
+            v.mono -= (unsigned)(2 * h) << from;
+            v.mono += (unsigned)(2 * i) << to;
+            z.num = i & 1 ? -c : c; z.den = 1; z.mono = 0; z.rad = 1;
+            if (!rmul(&v, &v, &z) || !addterm(w, &v)) return 0;
+            c = c * (h - i) / (i + 1);
+        }
+    }
+    *p = *w;
+    return 1;
+}
+
+/* The families into t, for fxtrig() to print: 1 + the number of values that have angles, 0 out of scope.
+   w[0..4] are fxtrig()'s scratch values. */
+NOINLINE static int fxmore(ps_t *s, tr_t *t, rat_t *l, rat_t *r, rat_t *w, uint8_t j, uint8_t *out)
+{
+    rat_t *lp = w + 1, *rp = w + 2, *gr = w + 4, *v;
+    fl_t fl;
+    const term_t *x, *tt;
+    term_t z, co[3];
+    uint8_t nb[3] = { 24, 24, 24 }, k, i, es = 15, ec = 15, has = 0, tn = 0, odd = 0, cnt = 0, key[MAXF], top, roots = 0, m, f = 0, sd;
+    unsigned tri = 0;
+
+    pneg(&r->n);
+    if (!raddinto(s, l, r) || reduce(s, l) != 1 || !l->n.n) return 0;
+    for (k = 0; k < s->nk; k++) {
+        if (s->kf[k] > K_TAN) { if (s->kf[k] != K_PI) return 0; continue; }
+        if (s->kf[k] == K_TAN) tn = 1;
+        tri |= 15u << 4 * KN(s, k);
+    }
+    if (!s->noexp && (s->nbar || tn)) return 0;               /* expanding can lose where it was undefined */
+    for (x = l->n.t; x < l->n.t + l->n.n; x++) if (x->mono & ~tri || x->rad & ~RNUM) return 0;
+    rconst(r, 0);
+    if (!isconst(&l->d)) {
+        rp->n = l->d; pconst(&rp->d, 1); pconst(&l->d, 1);
+        stepa(s, SR_MUL, rp, l, r);
+    }
+    if (!s->nbar && !tn && fxsame(t, l, j)) return 1;
+    for (k = 0; k < s->nk; k++)
+        if (s->kf[k] <= K_TAN) {
+            if (!same(&s->ka[k]->n, &t->u->n) || !same(&s->ka[k]->d, &t->u->d)) return 0;
+            nb[s->kf[k] - K_SIN] = (uint8_t)(4 * KN(s, k));
+        }
+    for (x = l->n.t; x < l->n.t + l->n.n; x++)
+        for (i = 0; i < 3; i++) if (nb[i] != 24 && x->mono >> nb[i] & 15) has |= 1 << i;
+    if (has & 4 && has & 3) {                          /* tan U with sin U or cos U: times cos U, which is not 0 */
+        for (i = 0; i < 2; i++)
+            if (nb[i] == 24) {
+                if (!kvar(s, gr, i ? K_COS : K_SIN, t->u, 0)) return 0;
+                for (k = 0; !(gr->n.t->mono >> 4 * KN(s, k) & 15); k++) ;
+                nb[i] = (uint8_t)(4 * KN(s, k));
+            }
+        if (!fxntan(&l->n, nb, &rp->n)) return 0;
+        has = 3;
+    }
+    if (has & 3) {                                     /* common factors sin U, cos U */
+        for (x = l->n.t; x < l->n.t + l->n.n; x++) {
+            m = nb[0] == 24 ? 0 : x->mono >> nb[0] & 15; if (m < es) es = m;
+            m = nb[1] == 24 ? 0 : x->mono >> nb[1] & 15; if (m < ec) ec = m;
+        }
+        has = 0;
+        for (i = 0; i < l->n.n; i++) {
+            if (es) l->n.t[i].mono -= (unsigned)es << nb[0];
+            if (ec) l->n.t[i].mono -= (unsigned)ec << nb[1];
+            for (k = 0; k < 2; k++)
+                if (nb[k] != 24 && (m = l->n.t[i].mono >> nb[k] & 15)) { has |= 1 << k; if (m & 1) odd |= 1 << k; }
+        }
+    } else es = ec = 0;
+    if (has == 3 && (odd & 3) != 3) {                  /* sin² + cos² = 1 */
+        k = odd & 2 ? 0 : 1;                            /* the one that goes */
+        if (!fxpyth(&l->n, nb[k], nb[!k], &rp->n) || !l->n.n) return 0;
+        stepa(s, SR_TPYS, 0, l, r);
+        has = (uint8_t)(1 << !k);
+    }
+    if (has == 1 || has == 2 || has == 4) {             /* one function: the polynomial in it */
+        i = has >> 1; if (i > 2) i = 2;
+        f = (uint8_t)(K_SIN + i);
+        lp->n.n = 0; pconst(&lp->d, 1);
+        for (x = l->n.t; x < l->n.t + l->n.n; x++) {
+            z = *x; z.mono = (unsigned)(x->mono >> nb[i] & 15) << 4 * j;
+            if (!addterm(&lp->n, &z)) return 0;
+        }
+        rconst(gr, 1); gr->n.t->mono = 1u << nb[i];
+        rp->n.n = 0; pconst(&rp->d, 1);
+        sd = s->var[NV - 1 - j] == 0x55 ? 0x56 : 0x55;
+        xs(s, SR_CYLET, (rat_t *[]){ gr, 0 }, lp, rp, j, sd, w);
+        if (!fxfac(s, &fl, lp, j, 0, lp, rp, sd, out) || !fxkeys(s, &fl, w, j, key, &cnt)) return 0;
+    } else if (has == 3) {
+        for (i = 0; i < 3; i++) co[i].num = 0;
+        for (x = l->n.t; x < l->n.t + l->n.n; x++) {
+            m = (x->mono >> nb[0] & 15) | (x->mono >> nb[1] & 15) << 4;
+            if (m == 0x11) i = 3; else if (m == 1) i = 0; else if (m == 0x10) i = 1; else if (!m) i = 2; else return 0;
+            if (i < 3) { if (co[i].num) return 0; co[i] = *x; co[i].mono = 0; }
+        }
+        for (x = l->n.t; x < l->n.t + l->n.n && !((x->mono >> nb[0] & 15) && (x->mono >> nb[1] & 15)); x++) ;
+        if (x < l->n.t + l->n.n) {                      /* k sin U cos U + c = 0: sin 2U = -2c/k */
+            if (co[0].num || co[1].num || !co[2].num || l->n.n != 2 || s->nbar || nb[2] != 24 || x->rad != 1 || t->bn > 499 || t->bn < -499) return 0;
+            z.num = -2 * x->den; z.den = x->num; z.mono = 0; z.rad = 1;
+            if (z.den < 0) { z.num = -z.num; z.den = -z.den; }
+            if (!rmul(&co[2], &co[2], &z)) return 0;
+            *l = *t->u; *r = *t->c0;                    /* 2U and 2c, where fxtrig() writes no more */
+            z.num = 2; z.den = 1; z.rad = 1;
+            if (!scale(&l->n, &z) || !scale(&r->n, &z) || !kvar(s, gr, K_SIN, l, 0) || !fxget(s, t)) return 0;
+            fxt(w, &co[2]);
+            stepa(s, SR_TDBL, 0, gr, w);
+            t->u = l; t->c0 = r; t->bn *= 2; t->arcok = 0; t->f = K_SIN;
+            m = (uint8_t)fxval(t, co[2].num, co[2].den, (int32_t)co[2].rad);
+            return m ? 1 + (m == 1) : 0;
+        }
+        if (!co[0].num || !co[1].num) return 0;
+        f = K_TAN;                                      /* and c = 0: tan U = -b/a */
+    }
+    if (!fxget(s, t)) return 0;
+    for (i = 0; i < 2; i++)
+        if (i ? ec : es) {
+            t->f = i ? K_COS : K_SIN;
+            if (!fxval(t, 0, 1, 1)) return 0;
+        }
+    t->f = f ? f : K_SIN;
+    if (has == 3) {
+        if (co[2].num) {
+            if (!fxphase(t, &co[0], &co[1], &co[2])) return 0;
+            if (t->na && !fxst(t, SR_CYPER, t->all, t->na, 1, 0, 0)) return 0;
+            roots = 1;
+        } else {
+            rinv(&z, &co[0]);
+            if (co[0].rad != 1 || co[1].rad > 255) return 0;
+            z.mono = 0; z.num = -z.num;
+            if (!rmul(&z, &z, &co[1]) || !(m = (uint8_t)fxval(t, z.num, z.den, (int32_t)z.rad))) return 0;
+            roots = 1;
+        }
+    }
+    top = s->top;
+    for (i = 0; i < cnt; i++) {
+        s->top = top;
+        v = lp;
+        if (!root(s, v, fl.f[key[i]], j)) return 0;
+        tt = v->n.t;
+        if (v->n.n > 1 || (v->n.n && (tt->mono || !isconst(&v->d) || v->d.n != 1 || v->d.t[0].num != 1 || v->d.t[0].den != 1))) return 0;
+        xs(s, SR_CYBACK, (rat_t *[]){ gr, 0 }, gr, v, j, 0, w);
+        m = (uint8_t)(v->n.n ? fxval(t, tt->num, tt->den, (int32_t)tt->rad) : fxval(t, 0, 1, 1));
+        if (!m) return 0;
+        roots += m == 1;
+    }
+    if ((s->nbar || nb[2] != 24) && !fxdom(t, nb, rp)) return 0;
+    return 1 + roots;
 }
 
 /* a sin(bX + c) + ... = ..., or a quadratic in sin(bX + c) (cos, tan too); lo, hi: only the answers in [lo, hi] */
@@ -10137,12 +12781,13 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
     const term_t *tt;
     term_t cf[3], cq, z;
     int32_t vn, vd, e;
-    uint8_t k, m, i, d = 0, n = 0, crad = 1, key[MAXF], cnt, top, roots = 0, sd;
+    uint8_t k, m, i, d = 0, n = 0, crad = 1, key[MAXF], cnt, top, roots = 0, sd, zf = 0, f;
     int64_t va;
     if (!gr || !(t.c0 = get(s))) return 0;
+    if (!s->rec && used & (used - 1) && !fxpair(s, l, r, &used, &zf)) return 0;
     for (k = 0; k < s->nk && !(used >> k & 1); k++) ;
-    if (k == s->nk || used != 1u << k) return 0;
-    t.s = s; t.f = s->kf[k]; t.na = 0; t.pm = 0; t.bn = 0; t.bd = 1;
+    if (k == s->nk || (!s->rec && used != 1u << k)) return 0;
+    t.s = s; t.f = s->kf[k]; t.na = 0; t.nc = 0; t.pm = 0; t.bn = 0; t.bd = 1;
     u = t.u = s->ka[k];
     if (!isconst(&u->d) || u->d.n != 1 || u->d.t[0].num != 1 || u->d.t[0].den != 1) return 0;
     if (!s->deg) {                                      /* π as an angle: its kernel, made if the entry had none */
@@ -10158,6 +12803,11 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
     }
     if (!t.bn || t.bn > 999 || t.bn < -999 || t.bd > 999) return 0;
     t.arcok = t.bn == 1 && t.bd == 1 && !t.c0->n.n;
+    if (s->rec) {
+        if (!(roots = fxmore(s, &t, l, r, w, j, out))) return 0;
+        roots--;
+        goto tail;
+    }
     cq.num = 0; cq.den = 1;                             /* the coefficients of f^0, f^1, f^2; a root of a number in f^0 */
     for (i = 0; i < 3; i++) { cf[i].num = 0; cf[i].den = 1; }
     for (i = 0; i < 2; i++)
@@ -10170,11 +12820,12 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
         }
     if (!isconst(&l->d) || !isconst(&r->d)) return 0;
     d = cf[2].num ? 2 : cf[1].num ? 1 : 0;
-    if (!d || (crad != 1 && (d == 2 || cf[0].num))) return 0;
+    if ((!d && !zf) || (crad != 1 && (d == 2 || (d && cf[0].num)))) return 0;
     if (d == 1) {
         if (r->n.n && r->n.t[0].mono) { fxdiff(lp, l, r); rp->n.n = 0; pconst(&rp->d, 1); }
         else { *lp = *l; *rp = *r; }
         if (!fxget(s, &t)) return 0;
+        if (zf) fxzero(s, l);
         fxlin(s, lp, rp, j, w, t.th, t.av, t.lx, 1u << 4 * KN(s, k));
         if (crad != 1) { vn = -cq.num * cf[1].den; vd = cq.den * cf[1].num; }
         else { vn = -cf[0].num * cf[1].den; vd = cf[0].den * cf[1].num; }
@@ -10183,7 +12834,7 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
         if (!vn) vd = 1;
         if (!fxval(&t, vn, vd, crad)) return 0;
         roots = 1;
-    } else {
+    } else if (d == 2) {
         for (i = 0; i < 2; i++) {
             y = i ? rp : lp;
             y->n.n = 0; pconst(&y->d, 1);
@@ -10209,7 +12860,22 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
             if (!m) return 0;
             roots += m == 1;
         }
-    }
+    } else if (!fxget(s, &t)) return 0;
+    f = t.f;
+    for (i = 0; i < 2; i++)                             /* the factors taken out: sin(U) = 0, cos(U) = 0 */
+        if (zf >> i & 1) {
+            t.f = i ? K_COS : K_SIN;
+            for (k = 0; k < s->nk; k++)
+                if (s->kf[k] == t.f && same(&s->ka[k]->n, &u->n)) {
+                    rconst(w, 1); w->n.t[0].mono = 1u << 4 * KN(s, k);
+                    fxzero(s, w);
+                    break;
+                }
+            if (!(m = fxval(&t, 0, 1, 1))) return 0;
+            roots += m == 1;
+        }
+    t.f = f;                                            /* what an arc form is printed with */
+tail:
     if (!t.na) return fxnone(s, out);
     /* the unknown itself */
     z.num = z.den = 1; z.mono = 1u << 4 * j; z.rad = 1;
@@ -10221,6 +12887,7 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
         for (m = i; m && t.all[m - 1].dg > tm.dg; m--) t.all[m] = t.all[m - 1];
         t.all[m] = tm;
     }
+    fxdrop(&t);
     for (i = 0; i < t.na; i++)                          /* a and a + half a period: a + half the period times N */
         for (m = i + 1; m < t.na; m++)
             if (!t.all[i].ak && !t.all[m].ak && t.all[i].p == t.all[m].p && t.all[m].dg - t.all[i].dg == t.all[i].p / 2) {
@@ -10228,6 +12895,7 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
                 for (t.na--; m < t.na; m++) t.all[m] = t.all[m + 1];
                 break;
             }
+    fxdrop(&t);
     if (!lo) {
         n = fxst(&t, !t.arcok ? SR_CYX : roots > 1 ? SR_CYSUM : 0, t.all, t.na, 1, !t.arcok, out);
         return n;
@@ -10237,7 +12905,7 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
         int64_t vb;
         int sg, sg2, N, n0, n1, ne = 0;
         uint8_t pbuf[MAXOUT], pn;
-        if (t.arcok && (t.all[0].ak)) return 0;
+        for (i = 0; i < t.na; i++) if (t.all[i].ak) return 0;
         for (i = 0; i < t.na; i++) {
             if (!fxfp(&t, i, y)) return 0;              /* its first answer, and the period of the unknown */
             va = fxv(t.av, &sg);
@@ -10273,22 +12941,121 @@ NOINLINE static uint8_t fxtrig(ps_t *s, rat_t *l, rat_t *r, uint8_t j, unsigned 
 
 /* SOLVE(L=R,V) with e^(), a^X or ln( log( in it: engine()'s, when command() gave up. 0 when it is none of
    those, or out of scope. */
-NOINLINE static uint8_t fxsolve(ps_t *s, uint8_t *out)
+/* c1·e^(aV+b)+c0 or c1·ln(aV+b)+c0 against 0, numbers only: monotonic, so one bound (ln also aV+b>0). */
+NOINLINE static uint8_t eineq(ps_t *s, const rat_t *p, uint8_t j, uint8_t op, uint8_t *out)
+{
+    rat_t *r = get(s), *c = get(s), *a = get(s), *b = get(s), *q = get(s), *w = get(s);
+    const rat_t *u;
+    const term_t *x;
+    uint8_t n = 0, k, h, lt = op == T_EQ + 1 || op == T_EQ + 3, strict = op <= T_EQ + 2, up;
+    int sg;
+    if (!w || s->nbar || s->nk != 1 || op > T_EQ + 4 || (s->kf[0] != K_EXP && (s->kf[0] != K_LOG || s->kb[0]))) return 0;
+    h = s->kf[0]; u = s->ka[0]; k = KN(s, 0);
+    if (p->d.n != 1 || p->d.t->mono || p->d.t->rad != 1 || p->d.t->num < 0 ||
+        u->d.n != 1 || u->d.t->mono || u->d.t->rad != 1) return 0;
+    rconst(r, 0); rconst(c, 0); rconst(a, 0); rconst(b, 0);
+    for (x = p->n.t; x < p->n.t + p->n.n; x++) {
+        if (x->rad != 1 || (x->mono && x->mono != 1u << 4 * k)) return 0;
+        rat_t *to = x->mono ? c : r;
+        to->n.n = 1; to->n.t[0] = *x; to->n.t[0].mono = 0;
+    }
+    for (x = u->n.t; x < u->n.t + u->n.n; x++) {
+        if (x->rad != 1 || (x->mono && x->mono != 1u << 4 * j)) return 0;
+        rat_t *to = x->mono ? a : b;
+        to->n.n = 1; to->n.t[0] = *x; to->n.t[0].mono = 0;
+    }
+    a->d = u->d; b->d = u->d;
+    if (!a->n.n || !c->n.n || (sg = nsign(c)) > 1) return 0;
+    lt ^= sg < 0;
+    pneg(&r->n);
+    if (!rmulinto(s, r, c, 1) || (sg = nsign(r)) > 1) return 0;
+    if (h == K_EXP && sg <= 0) return error(out, lt ? "NO SOLUTION" : "ALWAYS TRUE", "", "");
+    if (!apply(s, q, h == K_EXP ? K_LOG : K_EXP, r, w, 0)) return 0;
+    if ((sg = nsign(a)) > 1 || !radd3(s, q, q, b, 1) || !rmulinto(s, q, a, 1)) return 0;
+    up = lt ^ (sg < 0);                         /* V below the bound */
+    if (h == K_LOG && lt) {                     /* between the bound and the domain's end -b/a */
+        pneg(&b->n);
+        if (!rmulinto(s, b, a, 1)) return 0;
+        if (!(n = putroot(s, up ? b : q, out, n))) return 0;
+        PUT(up || strict ? T_EQ + 1 : T_EQ + 3);
+        PUT(s->var[NV - 1 - j]);
+        PUT(!up || strict ? T_EQ + 1 : T_EQ + 3);
+        return putroot(s, up ? q : b, out, n);
+    }
+    PUT(s->var[NV - 1 - j]);
+    PUT(up ? (strict ? T_EQ + 1 : T_EQ + 3) : (strict ? T_EQ + 2 : T_EQ + 4));
+    return putroot(s, q, out, n);
+}
+
+#endif
+/* one term, only e^( and positive-number^( in it: no value of the unknown makes it 0 */
+static int nonzero(const ps_t *s, const poly_t *p)
+{
+    unsigned m;
+    uint8_t k;
+    if (p->n != 1 || p->t->rad & ~RNUM) return 0;
+    for (m = p->t->mono, k = 0; k < s->nk; k++)
+        if (s->kf[k] == K_EXP || (s->kf[k] == K_POW && s->ka[k] && nsign(s->ka[k]) == 1)) m &= ~(15u << 4 * KN(s, k));
+    return !m;
+}
+#if !defined(NODESOLVE) && !defined(NOSTEPSX)
+
+/* X=cπ+dπN over every family in out, and -c/d no whole number: never X=0 */
+NOINLINE static int famfree(ps_t *s, const uint8_t *out, uint8_t n, uint8_t j)
+{
+    uint8_t buf[MAXOUT], c, k, e, nv = s->nv, nk = s->nk, top = s->top, rn = s->rank['N' - 'A'], jn, ok = 1;
+    const uint8_t *in = s->in;
+    unsigned len = s->len;
+    rat_t *v = get(s);
+    const term_t *x, *pi, *pn;
+    if (!v || nv == NV || s->var[NV - 1 - j] == 'N') { s->top = top; return 0; }
+    for (k = 0; k < nv && s->var[k] != 'N'; k++) ;
+    if (k == nv) { s->var[nv] = 'N'; s->rank['N' - 'A'] = nv; s->nv = nv + 1; }
+    jn = NV - 1 - s->rank['N' - 'A'];
+    for (k = 0; ok && k < n; k = e + 1) {
+        for (e = k; e < n && out[e] != T_OR; e += 1 + two(out[e])) ;
+        ok = e - k > 2 && out[k + 1] == T_EQ;
+        if (!ok) break;
+        for (c = 0; c < e - k - 2; c++) buf[c] = out[k + 2 + c];
+        s->in = buf; s->len = c; s->i = 0; s->inans = 2; s->fn = C_TEXPAND; s->home = s->noexp = 1;
+        ok = expr(s, v) && s->i == s->len && reduce(s, v) == 1 && isconst(&v->d) && v->n.n;
+        for (pi = pn = 0, x = v->n.t; ok && x < v->n.t + v->n.n; x++) {
+            unsigned m = x->mono & ~(15u << 4 * jn);
+            uint8_t q;
+            for (q = 0; q < s->nk && !(s->kf[q] == K_PI && m == 1u << 4 * KN(s, q)); q++) ;
+            if (q == s->nk || x->rad != 1) ok = 0;
+            else if (x->mono == m) pi = x;
+            else pn = x;
+        }
+        if (ok) ok = pi && pn && (x = pi, ((int32_t)x->num * pn->den) % ((int32_t)x->den * pn->num) != 0);
+        s->top = top + 1;
+    }
+    s->in = in; s->len = len; s->inans = 0; s->fn = s->home = s->noexp = 0;
+    s->nv = nv; s->nk = nk; s->rank['N' - 'A'] = rn; s->top = top;
+    return ok;
+}
+
+NOINLINE static uint8_t fxsolve(ps_t *s, uint8_t *out, uint8_t more)
 {
     rat_t *l, *r, *lo = 0, *hi = 0;
-    unsigned used = 0;
-    uint8_t j, k, m, ne = 0, nl = 0, no = 0, nt = 0, res = 0, tp, nk;
+    unsigned used;
+    uint8_t j, k, m, ne, nl, no, nt, res = 0, tp, nk, op, ex = 0, ok, came = 0;
     unsigned lm;
     const term_t *t;
-    s->fn = C_TEXPAND; s->noexp = s->home = 1; s->nk = 0; s->lim = NPOOL;
+    s->fn = C_TEXPAND; s->home = 1; s->lim = NPOOL;
+again:
+    s->noexp = !ex; s->nk = 0; lo = hi = 0; used = 0; ne = nl = no = nt = 0;
     s->i = 0; s->top = 0; s->depth = 0;
     streset(s->st);
+    s->rec = more; s->nbar = more ? 0 : s->nbar;
+    if (more) s->lim = NPOOL;
     l = get(s); r = get(s);
-    if (!l || !r || !expr(s, l) || peek(s) != T_EQ) goto done;
+    if (!l || !r || !expr(s, l) || (op = (uint8_t)peek(s)) < T_EQ || op > T_EQ + 4) goto done;
     s->i++;
     if (!expr(s, r) || peek(s) != T_COMMA || s->i + 1 >= s->len || !is_var(s->in[s->i + 1])) goto done;
     j = NV - 1 - s->rank[s->in[s->i + 1] - T_VAR0];
     s->i += 2;
+    if (more) s->rec = 2;
     if (peek(s) == T_COMMA) {                           /* SOLVE(eq,X,lo,hi): the answers from lo to hi */
         s->i++;
         lo = get(s); hi = get(s);
@@ -10299,6 +13066,44 @@ NOINLINE static uint8_t fxsolve(ps_t *s, uint8_t *out)
     }
     if (peek(s) == T_RPAR) s->i++;
     if (s->i != s->len || reduce(s, l) != 1 || reduce(s, r) != 1) goto done;
+    if (op != T_EQ) {
+        pneg(&r->n);
+        if (!lo && raddinto(s, l, r) && reduce(s, l) == 1) res = eineq(s, l, j, op, out);
+        goto done;
+    }
+    /* fxexp() and the rest read numerators only: a bottom is multiplied out first (barred() drops its zeros) */
+    for (m = 0, k = 0; k < s->nk; k++) m |= s->kf[k] <= K_TAN ? 2 : s->kf[k] == K_EXP || s->kf[k] == K_POW || s->kf[k] == K_LOG;
+    if (m == 1 && (!isconst(&l->d) || !isconst(&r->d))) {
+        /* monomials of e^( a^( are never 0: A/B = C/D is AD = CB, a side apiece for fxtwo() */
+        if (nonzero(s, &l->d) && nonzero(s, &r->d) && l->n.n == 1 && r->n.n == 1 &&
+            (l->n.t->mono | r->d.t->mono) && (r->n.t->mono | l->d.t->mono)) {
+            unsigned keep = s->lim;             /* fxtwo() needs every slot */
+            poly_t *b = tmp(s), *d = tmp(s);
+            if (!b || !d) goto done;
+            *b = l->d; *d = r->d;
+            if (!mulinto(s, &l->n, d) || !mulinto(s, &r->n, b)) goto done;
+            s->lim = keep;
+            pconst(&l->d, 1); pconst(&r->d, 1);
+            {                                   /* the left number over to the right: one ln, not two */
+                term_t *x = l->n.t;
+                if (x->rad != 1 || !x->num || !cmul(r->n.t, x->num < 0 ? -x->den : x->den, x->num < 0 ? -x->num : x->num)) goto done;
+                x->num = x->den = 1;
+            }
+            goto sides;
+        }
+        rat_t *d;
+        pneg(&r->n);
+        if (!raddinto(s, l, r) || reduce(s, l) != 1 || !(d = get(s))) goto done;
+        rconst(r, 0);
+        if (!isconst(&l->d)) {
+            d->n = l->d; pconst(&d->d, 1); pconst(&l->d, 1);
+            stepa(s, SR_MUL, d, l, r);
+        }
+        came = 3;                               /* barred(): nothing has left out the bottom's zeros yet */
+    }
+sides:
+    if (more)                                           /* under a bar too */
+        for (k = 0; k < s->nk; k++) if (s->kf[k] <= K_TAN) used |= 1u << k;
     for (m = 0; m < 2; m++)
         for (t = (m ? r : l)->n.t; t < (m ? r : l)->n.t + (m ? r : l)->n.n; t++)
             for (k = 0; k < s->nk; k++) if (t->mono >> 4 * KN(s, k) & 15) used |= 1u << k;
@@ -10309,7 +13114,16 @@ NOINLINE static uint8_t fxsolve(ps_t *s, uint8_t *out)
             else if (s->kf[k] <= K_TAN) nt++;
             else no++;
         }
-    if (!no && nt && !ne && !nl) res = fxtrig(s, l, r, j, used, out, lo, hi);
+    if (!no && nt && !ne && !nl) {
+        /* refused with sin(2X) whole: once more with it in sin(X), cos(X). Not with a tan( or a kernel under the bar:
+           cancelling could give roots where it is undefined */
+        ok = !ex && isconst(&l->d) && isconst(&r->d) && !s->nbar;
+        for (k = 0; k < s->nk; k++) if (used >> k & 1 && s->kf[k] == K_TAN) ok = 0;
+        if (ex) stepa(s, SR_TDBL, 0, l, r);
+        res = fxtrig(s, l, r, j, used, out, lo, hi);
+        came = 2;
+        if (!res && ok) { ex = 1; goto again; }
+    }
     else if (!no && !nt && !lo && !ne != !nl) {
         tp = s->top; lm = s->lim; nk = s->nk;
         res = ne ? fxexp(s, l, r, j, used, out) : fxlog(s, l, r, j, used, out);
@@ -10319,8 +13133,11 @@ NOINLINE static uint8_t fxsolve(ps_t *s, uint8_t *out)
             res = fxtwo(s, l, r, j, used, out);
         }
     }
+    if (!res && !more && !ne && !nl)
+        for (k = 0; k < s->nk; k++) if (s->kf[k] <= K_TAN) { more = 1; ex = 0; goto again; }
 done:
-    s->fn = s->noexp = s->home = 0; s->nk = 0; s->lim = NPOOL;
+    s->came = more ? 1 : came;
+    s->fn = s->noexp = s->home = s->rec = 0; s->nk = 0; s->lim = NPOOL;
     return res;
 }
 #endif
@@ -10470,11 +13287,13 @@ static uint8_t at(const ds_t *d, uint8_t *r, const uint8_t *f, uint8_t order, co
     return q(d, r, "$", e);
 }
 
+#endif
 static uint8_t opens(uint8_t c)
 {
     return c == T_LPAR || c == T_EXP || c == T_SIN || c == 0xC4 || c == T_SQRT || c == T_LN ||
            c == T_ABS || c == T_TAN || c == T_LOG || c == T_ASIN || c == T_ACOS || c == T_ATAN;
 }
+#ifndef NODESOLVE
 
 /* the n-th (0..) top-level term of r, with its sign, into t; 0 when there is none */
 static uint8_t nth(const uint8_t *r, uint8_t n, uint8_t *t)
@@ -12287,6 +15106,479 @@ NOINLINE static uint8_t matrix(ps_t *s, uint8_t cmd, const char *name, uint8_t *
 }
 #endif
 
+/* ---- whole numbers: FACTOR of a number, and the Number menu ----
+   The engine's coefficients are int32_t, so these read their argument with their own
+   arithmetic: a sign and NB bytes (224 bits, past any 64-digit answer), in pool slots.
+   Factoring and primality take numbers below ICAP, the 14 digits the OS keeps. */
+#define NB    28
+#define ICAP  100000000000000ULL
+#define TRIAL 1000
+#ifndef SQB
+#define SQB   3000           /* squfof(): the steps one multiplier gets */
+#endif
+typedef struct { uint8_t neg, d[NB]; } big_t;
+typedef char big_fits[3 * sizeof(big_t) <= sizeof(rat_t) && 32 * sizeof(uint64_t) <= sizeof(rat_t) ? 1 : -1];
+
+/* v = v*m + a; 0 past NB bytes */
+static int bsmall(big_t *v, unsigned m, unsigned a)
+{
+    uint8_t i;
+    for (i = 0; i < NB; i++) { a += v->d[i] * m; v->d[i] = (uint8_t)a; a >>= 8; }
+    return !a;
+}
+
+static void bset(big_t *v, uint64_t x)
+{
+    uint8_t i;
+    v->neg = 0;
+    for (i = 0; i < NB; i++, x >>= 8) v->d[i] = (uint8_t)x;
+}
+
+static int bnil(const big_t *v)
+{
+    uint8_t i;
+    for (i = 0; i < NB; i++) if (v->d[i]) return 0;
+    return 1;
+}
+
+static int bmagcmp(const big_t *a, const big_t *b)          /* magnitudes */
+{
+    uint8_t i = NB;
+    while (i--) if (a->d[i] != b->d[i]) return a->d[i] < b->d[i] ? -1 : 1;
+    return 0;
+}
+
+static void bmagsub(big_t *r, const big_t *a, const big_t *b)   /* |r| = |a| - |b|, |a| >= |b| */
+{
+    uint8_t i;
+    int c = 0;
+    for (i = 0; i < NB; i++) { c += a->d[i] - b->d[i]; r->d[i] = (uint8_t)c; c = c < 0 ? -1 : 0; }
+}
+
+static int baddin(big_t *a, const big_t *b, uint8_t minus)     /* a += b, or -= */
+{
+    uint8_t i, bn = b->neg ^ minus;
+    unsigned c = 0;
+    if (a->neg == bn) {
+        for (i = 0; i < NB; i++) { c += a->d[i] + b->d[i]; a->d[i] = (uint8_t)c; c >>= 8; }
+        return !c;
+    }
+    if (bmagcmp(a, b) >= 0) bmagsub(a, a, b);
+    else { bmagsub(a, b, a); a->neg = bn; }
+    return 1;
+}
+
+static int bmul(big_t *a, const big_t *b, big_t *r)          /* a *= b; r is scratch */
+{
+    uint8_t i, j, lb = NB;
+    unsigned c;
+    while (lb && !b->d[lb - 1]) lb--;
+    bset(r, 0);
+    for (i = 0; i < NB; i++) {
+        if (!a->d[i]) continue;
+        for (c = 0, j = 0; j < lb || c; j++) {
+            if (i + j >= NB) return 0;
+            c += r->d[i + j] + (j < lb ? a->d[i] * b->d[j] : 0);
+            r->d[i + j] = (uint8_t)c; c >>= 8;
+        }
+    }
+    r->neg = a->neg ^ b->neg;
+    *a = *r;
+    return 1;
+}
+
+/* a /= b when b goes into a, a bit at a time; r is scratch */
+static int bdiv(big_t *a, const big_t *b, big_t *r)
+{
+    unsigned k;
+    if (bnil(b) || b->d[NB - 1] >> 7) return 0;    /* 2r below must fit */
+    bset(r, 0);
+    for (k = 0; k < 8 * NB; k++) {
+        uint8_t top = a->d[NB - 1] >> 7;
+        bsmall(a, 2, 0);
+        bsmall(r, 2, top);
+        if (bmagcmp(r, b) >= 0) { bmagsub(r, r, b); a->d[0] |= 1; }
+    }
+    a->neg ^= b->neg;
+    return bnil(r);
+}
+
+static int wexpr(ps_t *s, big_t *v);
+
+static int wprim(ps_t *s, big_t *v)
+{
+    int c = peek(s);
+    if (is_digit(c)) {
+        bset(v, 0);
+        for (; is_digit(c = peek(s)); s->i++) if (!bsmall(v, 10, c - 0x30)) return 0;
+        return c != T_DOT;
+    }
+    if (c == T_ANS && s->ans && s->ans[0] == ANS_REAL) {    /* a TI real: whole, all its digits */
+        const uint8_t *r = s->ans + 1;
+        int e = r[1] - 0x80, k;
+        s->i++;
+        if (r[0] & 0x1F || e > 13) return 0;
+        bset(v, 0);
+        for (k = 0; k < 14; k++) {
+            uint8_t d = r[2 + k / 2] >> (k & 1 ? 0 : 4) & 15;
+            if (k > e) { if (d) return 0; }
+            else if (!bsmall(v, 10, d)) return 0;
+        }
+        v->neg = r[0] >> 7;
+        return 1;
+    }
+    if (c == T_ANS && s->ans && s->depth < MAXDEPTH) {      /* SymCE's own, as in primary() */
+        const uint8_t *in = s->in;
+        unsigned len = s->len, i = s->i;
+        int ok;
+        s->in = s->ans + 1; s->len = s->ans[0]; s->i = 0; s->ans = 0;
+        s->depth++;
+        ok = wexpr(s, v) && s->i == s->len;
+        s->depth--;
+        s->ans = s->in - 1; s->in = in; s->len = len; s->i = i + 1;
+        return ok;
+    }
+    if (c == T_LPAR && s->depth < MAXDEPTH) {
+        s->i++;
+        s->depth++;
+        if (!wexpr(s, v)) return 0;
+        s->depth--;
+        if ((c = peek(s)) == T_RPAR) s->i++;
+        else if (c >= 0) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* v = v^e */
+static int bpow(ps_t *s, big_t *v, unsigned e)
+{
+    big_t *b = (big_t *)get(s);
+    int ok = b != 0;
+    if (ok) {
+        b[0] = *v;
+        bset(v, 1);
+        while (ok && e--) ok = bmul(v, &b[0], &b[1]);
+        s->top--;
+    }
+    return ok;
+}
+
+static int wpost(ps_t *s, big_t *v)
+{
+    int c;
+    if (!wprim(s, v)) return 0;
+    while ((c = peek(s)) == T_SQR || c == T_CUBE || c == T_FACT) {
+        s->i++;
+        if (c != T_FACT) { if (!bpow(s, v, c == T_SQR ? 2 : 3)) return 0; }
+        else {
+            uint8_t k = v->d[0], j;
+            for (j = 1; j < NB; j++) if (v->d[j]) return 0;
+            if (v->neg && k) return 0;
+            bset(v, 1);
+            for (; k > 1; k--) if (!bsmall(v, k, 0)) return 0;
+        }
+    }
+    return 1;
+}
+
+/* ~power, the sign outside the powers as the OS has it: -2^2 is -4 */
+static int wunary(ps_t *s, big_t *v)
+{
+    uint8_t neg = 0;
+    for (; peek(s) == T_NEG; s->i++) neg ^= 1;
+    if (!wpost(s, v)) return 0;
+    while (peek(s) == T_POW) {
+        big_t *e = (big_t *)get(s);
+        uint8_t en = 0, j;
+        for (s->i++; peek(s) == T_NEG; s->i++) en ^= 1;
+        if (!e || !wpost(s, e)) return 0;
+        for (j = 1; j < NB; j++) if (e->d[j]) return 0;
+        if ((en ^ e->neg) && e->d[0]) return 0;
+        if (!e->d[0] && bnil(v)) return 0;                 /* 0^0 */
+        if (!bpow(s, v, e->d[0])) return 0;
+        s->top--;
+    }
+    v->neg ^= neg;
+    return 1;
+}
+
+static int wterm(ps_t *s, big_t *v)
+{
+    big_t *f = (big_t *)get(s);
+    if (!f || !wunary(s, v)) return 0;
+    for (;;) {
+        int c = peek(s);
+        if (c == T_MUL || c == T_DIV) s->i += s->in[s->i] == T_EXT ? 2 : 1;
+        else if (!is_digit(c) && c != T_LPAR && c != T_ANS) break;
+        if (!wunary(s, f) || !(c == T_DIV ? bdiv(v, f, f + 1) : bmul(v, f, f + 1))) return 0;
+    }
+    s->top--;
+    return 1;
+}
+
+static int wexpr(ps_t *s, big_t *v)
+{
+    big_t *f = (big_t *)get(s);
+    if (!f || !wterm(s, v)) return 0;
+    for (;;) {
+        int c = peek(s);
+        if (c != T_ADD && c != T_SUB) break;
+        s->i++;
+        if (!wterm(s, f) || !baddin(v, f, c == T_SUB)) return 0;
+    }
+    s->top--;
+    return 1;
+}
+
+/* v's digits at out[n]; 0 past MAXOUT */
+static uint8_t wput(uint8_t *out, uint8_t n, const big_t *v)
+{
+    big_t w = *v;
+    uint8_t d[68], k = 0, i;
+    if (v->neg && !bnil(v)) PUT(T_NEG);
+    do {
+        unsigned r = 0;
+        for (i = NB; i--; ) { r = r << 8 | w.d[i]; w.d[i] = (uint8_t)(r / 10); r %= 10; }
+        d[k++] = (uint8_t)(0x30 + r);
+    } while (!bnil(&w));
+    while (k) PUT(d[--k]);
+    return n;
+}
+
+/* |v| into *x when below ICAP (< 2^48) */
+static int bu64(const big_t *v, uint64_t *x)
+{
+    uint8_t i;
+    for (i = 6; i < NB; i++) if (v->d[i]) return 0;
+    for (*x = 0, i = 6; i--; ) *x = *x << 8 | v->d[i];
+    return *x < ICAP;
+}
+
+/* n mod d for d < 65536: a byte at a time, so each step is one 24-bit divide */
+static unsigned modn(uint64_t n, unsigned d)
+{
+    unsigned r = 0;
+    uint8_t k;
+    for (k = 6; k--; ) r = (r << 8 | (uint8_t)(n >> 8 * k)) % d;
+    return r;
+}
+
+/* the smallest prime below lim that divides n and is below n; else 0 */
+static unsigned smallf(uint64_t n, unsigned d, unsigned lim)
+{
+    if ((uint64_t)lim * lim > n) lim = (unsigned)isqrt((int64_t)n) + 1;
+    if (d < 3) { if (!(n & 1)) return n > 2 ? 2 : 0; d = 3; }
+    for (; d < lim; d += 2) if (!modn(n, d)) return d;
+    return 0;
+}
+
+/* a*b mod m, a and b below m < 2^62 */
+static uint64_t mulmod(uint64_t a, uint64_t b, uint64_t m)
+{
+    uint64_t r = 0;
+    for (; b; b >>= 1) {
+        if ((uint8_t)b & 1 && (r += a) >= m) r -= m;
+        if ((a += a) >= m) a -= m;
+    }
+    return r;
+}
+
+/* Miller-Rabin on the odd n > 17: these bases decide every n below 3.4e14 */
+static int mr(uint64_t n)
+{
+    static const uint8_t base[7] = { 2, 3, 5, 7, 11, 13, 17 };
+    uint64_t d = n - 1, x, a, e;
+    uint8_t s = 0, i, k;
+    for (; !(d & 1); d >>= 1) s++;
+    for (i = 0; i < 7; i++) {
+        for (x = 1, a = base[i], e = d; e; e >>= 1, a = mulmod(a, a, n))
+            if ((uint8_t)e & 1) x = mulmod(x, a, n);
+        if (x == 1 || x == n - 1) continue;
+        for (k = 1; k < s && x != n - 1; k++) x = mulmod(x, x, n);
+        if (x != n - 1) return 0;
+    }
+    return 1;
+}
+
+static int isprime(uint64_t n)
+{
+    if (n < 2 || smallf(n, 2, 212)) return 0;       /* a short sieve: NEXTPRIME tries many */
+    return n < 211UL * 211 || mr(n);
+}
+
+static uint32_t sqrt32(uint32_t y)
+{
+    uint32_t x = 0, b = 1UL << 30;
+    for (; b; b >>= 2) {
+        if (y >= x + b) { y -= x + b; x = (x >> 1) + b; }
+        else x >>= 1;
+    }
+    return x;
+}
+
+/* A factor of the odd composite n, by Shanks's square forms: one 32-bit divide
+   a step, about n^(1/4) steps, no 47-bit multiply. 0 when every multiplier fails. */
+static uint32_t squfof(uint64_t n)
+{
+    static const uint16_t mult[] = { 1155, 385, 231, 165, 105, 77, 55, 35, 33, 21, 15, 11, 7, 5, 3, 1,
+                                     13, 17, 19, 23, 39, 51, 57, 65, 85, 91, 95, 119, 133, 143, 187, 209 };
+    uint8_t m;
+    uint32_t r = (uint32_t)isqrt((int64_t)n), i;
+    if ((uint64_t)r * r == n) return r;
+    for (i = 0, m = 16; m--; )                              /* a cube, which the forms miss: its root */
+        if ((uint64_t)(i | 1UL << m) * (i | 1UL << m) * (i | 1UL << m) <= n) i |= 1UL << m;
+    if ((uint64_t)i * i * i == n) return i;
+    for (m = 0; m < sizeof mult / sizeof *mult; m++) {
+        uint64_t D = n * mult[m], g, h;
+        uint32_t P0 = (uint32_t)isqrt((int64_t)D), P = P0, Pp = P0, Qp = 1, Q = (uint32_t)(D - (uint64_t)P0 * P0), q, b;
+        if (!Q) continue;
+        for (i = 2; i < SQB; i++) {
+            b = (P0 + P) / Q; P = b * Q - P; q = Q; Q = Qp + b * (Pp - P); Qp = q; Pp = P;
+            if (i & 1 || !(0x0202021202030213ULL >> (Q & 63) & 1)) continue;
+            r = sqrt32(Q);
+            if (r * r == Q) break;
+        }
+        if (i >= SQB || !r) continue;
+        b = (P0 - P) / r;
+        Pp = P = b * r + P; Qp = r; Q = (uint32_t)((D - (uint64_t)P * P) / r);
+        for (i = 0; i < SQB; i++) {
+            b = (P0 + P) / Q; Pp = P; P = b * Q - P; q = Q; Q = Qp + b * (Pp - P); Qp = q;
+            if (P == Pp) break;
+        }
+        for (g = n, h = Qp; h; ) { uint64_t t = g % h; g = h; h = t; }
+        if (g > 1 && g < n) return (uint32_t)g;
+    }
+    return 0;
+}
+
+/* the primes of n (1 < n < ICAP), ascending, into p (46 at most); 0 when not found */
+static uint8_t factors(uint64_t n, uint64_t *p)
+{
+    uint64_t st[8], m, t;
+    uint8_t np = 0, ns = 0, i;
+    unsigned d = 2;
+    while ((d = smallf(n, d, TRIAL))) { p[np++] = d; n /= d; }
+    if (n > 1) st[ns++] = n;
+    while (ns) {                                    /* the rest has no prime below TRIAL: at most 4 */
+        m = st[--ns];
+        if (m < (uint32_t)TRIAL * TRIAL || mr(m)) { p[np++] = m; continue; }
+        if (!(t = squfof(m))) return 0;
+        st[ns++] = t; st[ns++] = m / t;
+    }
+    for (i = 1; i < np; i++) {
+        uint8_t j;
+        for (t = p[i], j = i; j && p[j - 1] > t; j--) p[j] = p[j - 1];
+        p[j] = t;
+    }
+    return np;
+}
+
+/* {1,2,..} of n's primes p (np of them, ascending); 0 past 32 divisors or MAXOUT */
+static uint8_t divlist(uint64_t *d, const uint64_t *p, uint8_t np, uint8_t *out, big_t *w)
+{
+    uint8_t n = 0, nd = 1, i, j, k, len;
+    d[0] = 1;
+    for (i = 0; i < np; i = k) {
+        for (k = i; k < np && p[k] == p[i]; k++) ;
+        len = nd;
+        if (len * (k - i + 1) > 32) return 0;           /* 33 divisors never fit in MAXOUT */
+        for (j = 0; j < (k - i) * len; j++) d[nd++] = d[j] * p[i];
+    }
+    for (i = 1; i < nd; i++) {
+        uint64_t t = d[i];
+        for (j = i; j && d[j - 1] > t; j--) d[j] = d[j - 1];
+        d[j] = t;
+    }
+    PUT(T_LBRACE);
+    for (i = 0; i < nd; i++) {
+        if (i) PUT(T_LCOMMA);
+        bset(w, d[i]);
+        if (!(n = wput(out, n, w))) return 0;
+    }
+    PUT(T_RBRACE);
+    return n;
+}
+
+/* FACTOR( of a whole number: 0 when the argument is none below ICAP, and command() has it */
+NOINLINE static uint8_t ifactor(ps_t *s, uint8_t *out)
+{
+    big_t *v = (big_t *)get(s), *w = (big_t *)get(s);
+    uint64_t x, *p = (uint64_t *)get(s);
+    uint8_t n = 0, np, i, j;
+    if (!p || !wexpr(s, v)) return 0;
+    if (peek(s) == T_RPAR) s->i++;
+    if (s->i != s->len || !bu64(v, &x)) return 0;
+    if (!x) { PUT(0x30); return n; }
+    if (s->st && x <= LIM) nsteps(s, (int32_t)x);
+    if (v->neg) PUT(T_NEG);
+    if (x == 1) { PUT(0x31); return n; }
+    if (!(np = factors(x, p))) return 0;
+    for (i = 0; i < np; i = j) {
+        for (j = i; j < np && p[j] == p[i]; j++) ;
+        if (i) PUT(T_MUL);
+        bset(w, p[i]);
+        if (!(n = wput(out, n, w)) || !(n = putpow(out, n, j - i))) return 0;
+    }
+    return n;
+}
+
+/* ISPRIME NEXTPRIME DIVISORS POWMOD EXACT */
+NOINLINE static uint8_t numcmd(ps_t *s, uint8_t cmd, const char *name, uint8_t *out)
+{
+    big_t *v = (big_t *)get(s), *w = (big_t *)get(s);
+    uint64_t *slot = (uint64_t *)get(s), *p = (uint64_t *)get(s);
+    uint64_t x, m, r;
+    uint8_t n = 0, np, i;
+    if (!p) goto limit;
+    for (i = 0; i < (cmd == C_POWMOD ? 3 : 1); i++) {
+        if (i) {
+            if (peek(s) != T_COMMA) goto arg;
+            s->i++;
+        }
+        if (peek(s) == T_RPAR || peek(s) < 0) goto arg;
+        if (!wexpr(s, &v[i])) goto limit;
+    }
+    if (peek(s) == T_COMMA) goto arg;
+    if (peek(s) == T_RPAR) s->i++;
+    if (s->i != s->len) goto limit;
+    if (cmd == C_EXACT) return (n = wput(out, 0, v)) ? n : error(out, "SYMCE LIMIT", name, "");
+    if (cmd == C_ISPRIME && v->neg) { PUT(0x30); return n; }
+    if (cmd == C_NEXTPRIME && v->neg) bset(v, 0);
+    if (cmd == C_POWMOD) {
+        if ((v[1].neg && !bnil(&v[1])) || v[2].neg || !bu64(&v[2], &m) || !m) goto arg;
+        for (x = 0, i = NB; i--; ) x = (x << 8 | v[0].d[i]) % m;      /* a mod m, a of any size */
+        if (v[0].neg && x) x = m - x;
+        r = m > 1;
+        for (i = NB; i--; ) {
+            uint8_t b = 8, e = v[1].d[i];
+            while (b--) {
+                r = mulmod(r, r, m);
+                if (e >> b & 1) r = mulmod(r, x, m);
+            }
+        }
+        bset(w, r);
+    } else {
+        if (!bu64(v, &x)) goto limit;
+        if (cmd == C_ISPRIME) bset(w, isprime(x));
+        else if (cmd == C_NEXTPRIME) {
+            do x++; while (!isprime(x));
+            if (x >= ICAP) goto limit;           /* past the 14 digits Ans keeps */
+            bset(w, x);
+        } else {                                /* C_DIVISORS: of |n| */
+            if (!x) goto arg;
+            np = 0;
+            if (x > 1 && !(np = factors(x, p))) goto limit;
+            return (n = divlist(slot, p, np, out, w)) ? n : error(out, "SYMCE LIMIT", name, "");
+        }
+    }
+    return (n = wput(out, 0, w)) ? n : error(out, "SYMCE LIMIT", name, "");
+arg:
+    return error(out, "ARGUMENT", name, "");
+limit:
+    return error(out, "SYMCE LIMIT", name, "");
+}
+
 /* tokens a:n hold no variable, equation, "or" or list: a number the OS can evaluate */
 static uint8_t scalar(const uint8_t *a, uint8_t n)
 {
@@ -12318,14 +15610,18 @@ static uint8_t cmdat(const uint8_t *in, unsigned len, uint8_t *nl)
     return 0;
 }
 
-/* engine_device.py's ENGTEST must fit the RAM (the program ends before 0xD40000), so it runs three builds:
-   -DNOSIDE leaves out the Geometry and Matrix menus and PARTFRAC, -DNOCALC the Calculus menu; -DNOSIDE -DNOINT
-   (INTEGRAL out) is the one that holds LIMIT, SUM, PRODUCT and DOMINANTTERM, which -DNOLS leaves out of the
-   first. They answer SYMCE LIMIT for what they left out; the vectors of each are only the commands it keeps. */
+/* engine_device.py's ENGTEST must fit the RAM (the program ends before 0xD40000), so it runs several builds,
+   each with vectors only for what it keeps (its SPLITS):
+   -DNOSIDE leaves out the Geometry and Matrix menus and PARTFRAC, -DNOCALC the Calculus menu, -DNOINT INTEGRAL,
+   -DNOLS LIMIT, SUM, PRODUCT and DOMINANTTERM, -DNOALG the algebra commands calculus does not call. */
 #ifdef NOSIDE
 #define sidecmd(s, cmd, name, out) 0
 #else
 #define sidecmd(s, cmd, name, out) (cmd >= C_MDET ? matrix(s, cmd, name, out) : geo(s, cmd, name, out))
+#endif
+#ifdef NOALG
+#define systems(s, cmd, name, out) 0
+#define fncmd(s, cmd, name, out) 0
 #endif
 #ifdef NOCALC
 #define calcx(s, cmd, name, out) 0
@@ -12341,6 +15637,420 @@ static uint8_t cmdat(const uint8_t *in, unsigned len, uint8_t *nl)
    byte then its tokens, or 0; it must not overlap `out`. MODE_DEG: degrees.
    `look` (or 0) gives a letter token's stored real, 9 bytes, or 0 when
    nothing is stored: SOLVE's other letters (see the top). */
+/* one value of an answer (out[0..n), V=value and " and " more, or value alone for V at nibble j)
+   put into the divisor d: 1 a divisor is 0 there or has no value, so no root; 0 a root; -1 not decided */
+/* a ln(q) + b with rationals, a not 0 and q not 1: transcendental (Lindemann), so never 0 */
+static int lnplus(const ps_t *s, const rat_t *r)
+{
+    const term_t *x, *q;
+    uint8_t k, lns = 0;
+    if (!isconst(&r->d)) return 0;
+    for (x = r->n.t; x < r->n.t + r->n.n; x++) {
+        if (x->rad != 1) return 0;
+        if (!x->mono) continue;
+        for (k = 0; k < s->nk && x->mono != 1u << 4 * KN(s, k); k++) ;
+        if (k == s->nk || s->kf[k] != K_LOG || !s->ka[k] || s->kb[k] || s->ka[k]->n.n != 1 || !isconst(&s->ka[k]->d)) return 0;
+        q = s->ka[k]->n.t;
+        if (q->mono || q->rad != 1 || q->num <= 0 || q->num == q->den) return 0;
+        lns++;
+    }
+    return lns == 1;
+}
+
+NOINLINE static int zeroat(ps_t *s, const poly_t *d, const uint8_t *out, uint8_t n, uint8_t j)
+{
+    rat_t *t = get(s), *r = get(s), *v;
+    const uint8_t *in = s->in;
+    unsigned len = s->len;
+    uint8_t nk = s->nk, top = s->top, u, c;
+    int res = -1, ok = 1;
+    if (!r) return -1;
+    r->n = *d; pconst(&r->d, 1);
+    for (c = 0; c < n; c++) ((uint8_t *)t)[c] = out[c];     /* read as SymCE's own Ans is */
+    s->in = (const uint8_t *)t; s->len = n; s->i = 0; s->inans = 2;
+    s->fn = C_TEXPAND; s->home = s->noexp = 1;              /* ln(3) reads as it does in the entry */
+    while (ok == 1 && s->i < s->len) {
+        c = s->in[s->i];
+        if (c == T_LBRACE || c == T_RBRACE || c == T_AND || c == T_LCOMMA) { s->i++; continue; }
+        u = j;
+        if (is_var(c) && s->i + 1 < s->len && s->in[s->i + 1] == T_EQ) { u = NV - 1 - s->rank[c - T_VAR0]; s->i += 2; }
+        if (!(v = get(s)) || !expr(s, v) || reduce(s, v) != 1) ok = 0;
+        else ok = evalat(s, r, u, v);
+        s->top = top;
+    }
+    if (ok == 2) res = 1;
+    else if (ok == 1) res = !r->n.n ? 1 : haskern(s, r, 1) && !ksign(s, r) && !lnplus(s, r) ? -1 : 0;   /* ln(4)-2ln(2) */
+    s->in = in; s->len = len; s->nk = nk; s->top -= 2; s->inans = 0; s->fn = s->home = s->noexp = 0;
+    return res;
+}
+
+/* SOLVE cancels: (X²-1)/(X-1) is X+1, whose root 1 the entry has no value at. So once an answer is there
+   the entry is read again for its divisors. All of them left in a bar of the reduced equation: the answer
+   stands, as no zero of a numerator is one. Else each value is put into each, an identity gets X≠r, and
+   an inequality and a trig equation are solved again with the divisors at hand. */
+NOINLINE static uint8_t barred(ps_t *s, uint8_t cmd, const char *name, uint8_t *out, uint8_t n, uint8_t split)
+{
+    rat_t *l, *r;
+    poly_t *a;
+    uint8_t *st = s->st, sys, list, op = T_EQ, j = 0, i, k, m, e, nb, covered = 0, all, depth;
+    uint8_t always = n == SYMCE_ERR && out[0] == 'A', nz = 0;
+    int c, z, ok = 0;
+    if ((n == SYMCE_ERR && !always) || s->came == 1) return n;
+    sys = (cmd == C_SOLVE || cmd == C_CSOLVE) && s->len && s->in[0] == T_LBRACE;
+    list = cmd >= C_CZEROS;
+    s->i = 0; s->top = 0; s->depth = 0; s->nk = 0; s->lim = NPOOL; s->nbar = 0; s->rec = 1;
+    s->st = 0; s->fn = C_TEXPAND; s->home = s->noexp = 1;
+    if (sys) s->i = 1;
+    do {
+        if (!(l = get(s)) || !expr(s, l)) goto read;
+        if (cmd == C_SOLVE || cmd == C_CSOLVE) {
+            c = peek(s);
+            if (c < T_EQ || c > T_EQ + 5) goto read;
+            op = (uint8_t)c; s->i++;
+            if (!(r = get(s)) || !expr(s, r)) goto read;
+            pneg(&r->n);
+            if (!raddinto(s, l, r)) goto read;
+        }
+        if (reduce(s, l) != 1 || !(a = tmp(s))) goto read;
+        for (i = 0; i < s->nbar; i++) { *a = l->d; if (divinto(s, a, s->bar[i]) == 1) covered |= 1 << i; }
+        s->top = 0;
+    } while (sys && peek(s) == T_COMMA && ++s->i);
+    if (!sys) {
+        if (peek(s) == T_COMMA && s->i + 1 < s->len && is_var(c = s->in[s->i + 1])) j = NV - 1 - s->rank[c - T_VAR0];
+        else {
+            for (k = 0; k < s->nv && s->var[k] != 0x58; k++) ;
+            j = NV - 1 - (k < s->nv ? k : 0);
+        }
+    }
+    ok = 1;
+read:
+    s->rec = 0; s->st = st; s->fn = s->home = s->noexp = 0; s->top = 0; s->depth = 0; s->i = 0;
+    nb = s->nbar;
+    all = (uint8_t)((1u << nb) - 1);
+    for (i = 0; ok && i < nb; i++) if (nonzero(s, s->bar[i])) nz |= 1 << i;    /* e^( a^( bottoms */
+    covered |= nz;
+    if (!nb || nz == all) goto done;
+    if (!ok) return 0;
+    if ((covered & all) == all && s->came != 3) goto done;
+    if (always) {                               /* true where the entry has a value: where no divisor is 0 */
+        if (!(r = get(s))) return 0;
+        rconst(r, 1);
+        for (i = 0; i < nb; i++) if (!mulinto(s, &r->n, s->bar[i])) return 0;
+        s->nbar = 0;
+        for (i = 0; i < s->len; i++)            /* √( ln( tan( have their own domain: no X≠r */
+            if (s->in[i] == T_SQRT || (s->in[i] >= T_LN && s->in[i] <= T_ATAN) || s->in[i] == T_EXT || (s->in[i] == T_POW && !(i + 1 < s->len && is_digit(s->in[i + 1])))) break;
+        if (!sys && i == s->len && (m = ineq(s, r, j, T_EQ + 5, out))) return m;
+        return error(out, "ALWAYS TRUE", "WHERE DEFINED", "");
+    }
+#if !defined(NODESOLVE) && !defined(NOSTEPSX)
+    if (s->came == 2) {                         /* fxtrig()'s second look knows where each family may not be */
+        for (i = 0; i < nb && s->bar[i]->n == 1 && s->bar[i]->t->rad == 1 && s->bar[i]->t->mono &&
+                    !(s->bar[i]->t->mono & ~(15u << 4 * j)); i++) ;
+        if (i == nb && !sys && famfree(s, out, n, j)) return n;
+        for (k = 0, e = 0; k < n; k++) e = (uint8_t)(e * 5 + out[k]);
+        s->nk = 0; s->nbar = 0;
+        m = fxsolve(s, out, 1);
+        for (k = 0, i = 0; k < m; k++) i = (uint8_t)(i * 5 + out[k]);
+        if (s->st && (m != n || i != e)) s->st[2] |= 2;      /* the log was of the first answer */
+        return m;
+    }
+#endif
+    if (op != T_EQ) {                           /* ineq() takes the zeros out: holes() */
+        if (s->came) return 0;
+        s->nk = 0; streset(s->st);
+        return command(s, cmd, name, out, split);
+    }
+    for (k = list && out[0] == T_LBRACE, m = k, i = k, depth = 0; k < n; ) {
+        for (e = k; e < n && (depth || (out[e] != T_OR && out[e] != T_LCOMMA && !(list && out[e] == T_RBRACE))); e += 1 + two(out[e]))
+            depth += (out[e] == T_LBRACE) - (out[e] == T_RBRACE) + opens(out[e]) - (out[e] == T_RPAR);
+        if (e == k) break;                      /* the list's } */
+        for (z = 0, c = 0; !z && c < nb; c++) if (!(nz >> c & 1)) z = zeroat(s, s->bar[c], out + k, e - k, j);
+        if (z < 0) return 0;
+        if (z) {
+            if (s->st) stept(s, SR_BAR0, out + k, e - k, 0, 0);
+        } else {
+            if (m > i) out[m++] = out[k - 1];   /* the separator before it */
+            while (k < e) out[m++] = out[k++];
+        }
+        k = e + 1;
+    }
+    if (m == i && !list) { if (s->st) s->st[67] = 1; return error(out, "NO SOLUTION", "", ""); }
+    if (i) out[m++] = T_RBRACE;
+    return m;
+done:
+    return n;
+}
+
+static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
+                      const uint8_t *ans, uint8_t mode, const uint8_t *(*look)(uint8_t));
+
+/* ---- SOLVE(A and B,X), SOLVE(A or B,X) ----
+   Each part is one SOLVE. Their endpoints are put in order, which cuts the line into points and the gaps
+   between them; a part holds in a cell or not by the endpoints' places alone, and the answer is written
+   with the parts' own text. An order that cannot be proved, or a family with N, is refused. */
+#define MAXCP 8
+
+/* v = the value of an endpoint's text; 0 when it has a letter or i in it */
+static int cval(ps_t *s, rat_t *v, const uint8_t *t, uint8_t n)
+{
+    const uint8_t *in = s->in;
+    unsigned len = s->len;
+    uint8_t k;
+    int ok;
+    for (k = 0; k < n; k += 1 + two(t[k])) if (is_var(t[k]) || t[k] == T_I) return 0;
+    s->in = t; s->len = n; s->i = 0; s->inans = 2; s->fn = C_TEXPAND; s->home = s->noexp = 1;
+    ok = expr(s, v) && s->i == n && reduce(s, v) == 1;
+    s->in = in; s->len = len; s->inans = 0; s->fn = s->home = s->noexp = 0;
+    return ok;
+}
+
+/* the place of endpoint t among pt[0..*np), put in when new; -1 when it cannot be told */
+static int cplace(ps_t *s, rat_t **pt, const uint8_t **tx, uint8_t *tl, uint8_t *np, const uint8_t *t, uint8_t n)
+{
+    rat_t *v = get(s), *d, *e;
+    uint8_t i, k, top = s->top;
+    int sg = 1;
+    if (!v || !cval(s, v, t, n)) return -1;
+    for (i = 0; i < *np; i++) {
+        if (!(d = get(s)) || !(e = get(s))) return -1;
+        *d = *v; *e = *pt[i]; pneg(&e->n);
+        if (!raddinto(s, d, e) || reduce(s, d) != 1) return -1;
+        sg = !d->n.n ? 0 : ksign(s, d);
+        if (d->n.n && !sg) return -1;
+        s->top = top;
+        if (!sg) { s->top--; return i; }
+        if (sg < 0) break;
+    }
+    if (*np == MAXCP) return -1;
+    for (k = (*np)++; k > i; k--) { pt[k] = pt[k - 1]; tx[k] = tx[k - 1]; tl[k] = tl[k - 1]; }
+    pt[i] = v; tx[i] = t; tl[i] = n;
+    return i;
+}
+
+NOINLINE static uint8_t compound(ps_t *s, uint8_t pre, uint8_t join, uint8_t *out, uint8_t mode)
+{
+    uint8_t sub[MAXLEN + 16], a[3][MAXOUT + 2], an[3], np = 0, parts = 0, x, m, i, k, e, pass, n = 0;
+    const uint8_t *tx[MAXCP];
+    uint8_t tl[MAXCP];
+    rat_t *pt[MAXCP];
+    uint32_t all = 0, set = 0, got, c, full;
+    unsigned at, from, end;
+    int depth = 0, p[2];
+    for (end = 0; end < s->len && (depth || s->in[end] != T_COMMA); end += 1 + two(s->in[end]))
+        depth += opens(s->in[end]) - (s->in[end] == T_RPAR);
+    if (end + 1 >= s->len || !is_var(x = s->in[end + 1]) ||
+        !(end + 2 == s->len || (end + 3 == s->len && s->in[end + 2] == T_RPAR))) goto limit;
+    for (from = at = 0, depth = 0; at <= end; at += 1 + (at < end && two(s->in[at]))) {
+        if (at < end && (depth || (s->in[at] != T_AND && s->in[at] != T_OR))) {
+            depth += opens(s->in[at]) - (s->in[at] == T_RPAR);
+            continue;
+        }
+        if ((at < end && s->in[at] != join) || parts == 3 || at == from || pre + (at - from) + 3 > sizeof sub) goto limit;
+        for (k = 0; k < pre; k++) sub[k] = s->in[(int)k - pre];
+        for (i = 0; from < at; ) sub[k++] = s->in[from++];
+        sub[k++] = T_COMMA; sub[k++] = x; sub[k++] = T_RPAR;
+        an[parts] = engine(sub, k, a[parts], s->pool, 0, mode & ~(MODE_STEP | MODE_NEST), s->look);
+        if (!an[parts]) goto limit;
+        if (an[parts] == SYMCE_ERR) {
+            if (a[parts][0] == 'N') an[parts] = 0;
+            else if (a[parts][0] == 'A' && a[parts][12] != 'W') an[parts] = SYMCE_ERR;
+            else if (a[parts][0] == 'A') goto limit;
+            else { for (k = 0; k < MAXOUT; k++) out[k] = a[parts][k]; return SYMCE_ERR; }
+        }
+        parts++;
+        from = at + 1;
+    }
+    for (pass = 0; pass < 2; pass++) {                  /* the endpoints in order, then what holds where */
+        full = ((uint32_t)2 << 2 * np) - 1;
+        for (m = 0; m < parts; m++) {
+            got = an[m] == SYMCE_ERR ? full : 0;
+            for (k = 0; an[m] != SYMCE_ERR && k < an[m]; k = e + 1) {
+                uint8_t q = k, b[3], op[2], nb = 0, no = 0;
+                for (e = k; e <= an[m]; e += 1 + (e < an[m] && two(a[m][e]))) {
+                    if (e == an[m] || a[m][e] == T_OR || (a[m][e] >= T_EQ && a[m][e] <= T_EQ + 5)) {
+                        if (nb == 3) goto limit;
+                        b[nb++] = e;
+                        if (e == an[m] || a[m][e] == T_OR) break;
+                        if (no == 2) goto limit;
+                        op[no++] = a[m][e] - T_EQ;
+                    }
+                }
+                for (i = 0; i <= no; i++) {             /* each side that is not the letter */
+                    uint8_t l = b[i] - q;
+                    if (!(l == 1 && a[m][q] == x)) {
+                        if ((p[i != 0] = cplace(s, pt, tx, tl, &np, a[m] + q, l)) < 0) goto limit;
+                    }
+                    q = b[i] + 1;
+                }
+                if (!pass) continue;
+                full = ((uint32_t)2 << 2 * np) - 1;
+                if (no == 1) {                          /* X op v */
+                    c = (uint32_t)1 << (2 * p[1] + 1);
+                    got |= op[0] == 0 ? c : op[0] == 5 ? full & ~c : op[0] == 1 ? c - 1 : op[0] == 3 ? 2 * c - 1 :
+                           op[0] == 2 ? full & ~(2 * c - 1) : full & ~(c - 1);
+                } else if (no == 2) {                   /* lo < X < hi */
+                    c = (uint32_t)1 << (2 * p[0] + 1);
+                    got |= ~(op[0] == 3 ? c - 1 : 2 * c - 1) & ((uint32_t)1 << (2 * p[1] + 1 + (op[1] == 3))) - 1;
+                } else goto limit;
+            }
+            if (pass) set = !m ? got : join == T_AND ? set & got : set | got;
+        }
+        all = full;
+    }
+    if (mode & MODE_STEP && s->st) {
+        for (m = 0, k = 0; m < parts; m++) {
+            if (an[m] == 0 || an[m] == SYMCE_ERR || k + an[m] + 1 > (int)sizeof sub) { k = 0; break; }
+            if (m) sub[k++] = join;
+            for (i = 0; i < an[m]; i++) sub[k++] = a[m][i];
+        }
+        stept(s, SR_CEACH, 0, 0, sub, k);
+    }
+    if (!set) { if (s->st) s->st[67] = 1; return error(out, "NO SOLUTION", "", ""); }
+    if (set == all) return error(out, "ALWAYS TRUE", "", "");
+#define CPUT(c) do { if (n >= MAXOUT) goto limit; out[n++] = (c); } while (0)
+#define CEND(q) do { for (i = 0; i < tl[q]; i++) CPUT(tx[q][i]); } while (0)
+    for (k = 0; k < np; k++)
+        if (set == (all & ~((uint32_t)1 << (2 * k + 1)))) { CPUT(x); CPUT(T_EQ + 5); CEND(k); goto done; }
+    for (m = 0; m <= 2 * np; m++) {
+        if (!(set >> m & 1)) continue;
+        for (e = m; e < 2 * np && set >> (e + 1) & 1; e++) ;
+        if (n) CPUT(T_OR);
+        if (m == e && m & 1) { CPUT(x); CPUT(T_EQ); CEND(m / 2); }
+        else if (!m) { CPUT(x); CPUT(e & 1 ? T_EQ + 3 : T_EQ + 1); CEND(e / 2); }
+        else if (e == 2 * np) { CPUT(x); CPUT(m & 1 ? T_EQ + 4 : T_EQ + 2); CEND((m - 1) / 2); }
+        else {
+            CEND((m - 1) / 2); CPUT(m & 1 ? T_EQ + 3 : T_EQ + 1); CPUT(x);
+            CPUT(e & 1 ? T_EQ + 3 : T_EQ + 1); CEND(e / 2);
+        }
+        m = e;
+    }
+done:
+    if (mode & MODE_STEP && s->st) stept(s, join == T_AND ? SR_CAND : SR_COR, 0, 0, out, n);
+    return n;
+limit:
+    return error(out, "SYMCE LIMIT", "SOLVE", "");
+}
+#ifdef NOALG           /* the alg build has the vectors of these */
+#define numcmd(s, cmd, name, out) 0
+#define compound(s, pre, join, out, mode) 0
+#define barred(s, cmd, name, out, n, split) (n)
+#endif
+
+static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
+                      const uint8_t *ans, uint8_t mode, const uint8_t *(*look)(uint8_t));
+
+/* SOLVE( of the token string sub[0..k) into out, sharing the pool */
+static uint8_t fmrun(ps_t *s, const uint8_t *sub, uint8_t k, uint8_t *out, uint8_t mode)
+{
+    return engine(sub, k, out, s->pool, 0, (mode & ~(MODE_STEP | MODE_NEST)) | MODE_INNER, s->look);
+}
+
+/* FMIN, FMAX of c sin(aV+b)+d and cos: where the sin is ±1, from SOLVE(. With [lo, hi]
+   and no such point inside, the end on the far side of the opposite extremum m is higher:
+   hi when (lo+hi)/2 is past m, both when it is m. 0: not this shape. */
+NOINLINE static uint8_t fmtrig(ps_t *s, uint8_t cmd, uint8_t *out, uint8_t mode)
+{
+    uint8_t sub[96], u[32], t[4][24], tl[4] = { 0 }, x, ul, n, k, j, q, i;
+    rat_t *p = get(s), *lo = get(s), *hi = get(s), *a = get(s), *h = get(s);
+    const term_t *y, *c = 0;
+    int sg, v = 0, bounds = 0;
+    uint8_t fk;
+    if (!h) return 0;
+    s->fn = C_TEXPAND; s->home = s->noexp = 1;
+    if (!expr(s, p) || peek(s) != T_COMMA || s->i + 1 >= s->len || !is_var(x = s->in[s->i + 1])) return 0;
+    s->i += 2;
+    if (peek(s) == T_COMMA) {
+        s->i++;
+        if (!expr(s, lo) || peek(s) != T_COMMA) return 0;
+        s->i++;
+        if (!expr(s, hi)) return 0;
+        bounds = 1;
+    }
+    if (peek(s) == T_RPAR) s->i++;
+    if (s->i != s->len || s->nv != 1 || reduce(s, p) != 1 || !isconst(&p->d)) return 0;
+    if (bounds && (reduce(s, lo) != 1 || reduce(s, hi) != 1)) return 0;
+    j = NV - 1 - s->rank[x - T_VAR0];
+    for (q = 0; q < s->nk && (s->kf[q] != K_SIN && s->kf[q] != K_COS); q++) ;
+    if (q == s->nk || !dep(s, s->ka[q], j) || haskern(s, s->ka[q], 0) || !isconst(&s->ka[q]->d) || vdeg(&s->ka[q]->n, j) != 1) return 0;
+    for (y = p->n.t; y < p->n.t + p->n.n; y++) {
+        if (y->mono == 1u << 4 * KN(s, q) && !c && !(y->rad & ~RNUM)) c = y;
+        else if (y->mono) return 0;             /* a second kernel, sin², X itself */
+    }
+    if (!c || p->d.t[0].rad != 1) return 0;
+    fk = s->kf[q];
+    sg = ((c->num < 0) ^ (p->d.t[0].num < 0)) == (cmd == C_FMIN) ? 1 : -1;
+    for (y = s->ka[q]->n.t; y < s->ka[q]->n.t + s->ka[q]->n.n && y->mono != 1u << 4 * j; y++) ;
+    if (y->rad != 1 || s->ka[q]->d.t[0].mono || s->ka[q]->d.t[0].rad != 1) return 0;
+    /* answer() writes up to MAXOUT: into out, the length checked, then copied */
+    if (!(ul = answer(s, s->ka[q], out, 0)) || ul > sizeof u) return 0;
+    for (i = 0; i < ul; i++) u[i] = out[i];
+    if (bounds) {                               /* lo, hi, (lo+hi)/2 ∓ half a period */
+        term_t half = { 1, 2, 0, 1 }, per;
+        if (cmpr(s, lo, hi) != -1) return 0;
+        per.num = s->ka[q]->d.t[0].num * y->den; per.den = y->num; per.mono = 0; per.rad = 1;
+        if (per.num < 0) per.num = -per.num;
+        if (per.den < 0) per.den = -per.den;
+        if (s->deg) rconst(h, 180);
+        else if (!kvar(s, h, K_PI, 0, 0)) return 0;
+        if (!scale(&h->n, &per)) return 0;
+        for (i = 0; i < 4; i++) {
+            *a = *(i == 1 ? hi : lo);
+            if (i > 1) {
+                if (!raddinto(s, a, hi) || !scale(&a->n, &half)) return 0;
+                pneg(&h->n);                    /* -h for i = 2, +h for 3 */
+                if (!raddinto(s, a, h)) return 0;
+            }
+            if (reduce(s, a) != 1 || !(tl[i] = answer(s, a, out, 0)) || tl[i] > sizeof t[i]) return 0;
+            for (k = 0; k < tl[i]; k++) t[i][k] = out[k];
+        }
+    }
+    /* "solve(sin(u)=~1,V,lo,hi)" must fit sub */
+    if (19 + ul + (bounds ? 2 + tl[0] + tl[1] : 0) > (int)sizeof sub || 21 + ul + tl[2] + tl[3] > (int)sizeof sub) return 0;
+    for (k = 0; k < 2; k++) {                   /* k = 1: the opposite extremum, between the ends' bounds */
+        const char *w = "SOLVE";
+        for (n = 0; *w; w++) { sub[n++] = T_BB; sub[n++] = (uint8_t)(0xB0 + (*w - 'A') + (*w >= 'K')); }
+        sub[n++] = T_LPAR; sub[n++] = fk == K_SIN ? T_SIN : 0xC4;          /* cos( */
+        for (i = 0; i < ul; i++) sub[n++] = u[i];
+        sub[n++] = T_RPAR; sub[n++] = T_EQ;
+        if ((k ? -sg : sg) < 0) sub[n++] = T_NEG;
+        sub[n++] = 0x31; sub[n++] = T_COMMA; sub[n++] = x;
+        if (bounds)
+            for (q = k ? 2 : 0; q < (k ? 4 : 2); q++) {
+                sub[n++] = T_COMMA;
+                for (i = 0; i < tl[q]; i++) sub[n++] = t[q][i];
+            }
+        sub[n++] = T_RPAR;
+        n = fmrun(s, sub, n, out, mode);
+        if (n != SYMCE_ERR) break;
+        if (k || !bounds || out[0] != 'N') return n;
+    }
+    if (!k || !n) return n;
+    if (n < 3 || out[1] != T_EQ) return 0;
+    for (i = 2; i < n; i++) if (out[i] == T_OR) return 0;
+    {                                           /* the pool is new again: m, then the ends */
+        const uint8_t *in = s->in;
+        unsigned len = s->len;
+        s->top = 0; s->nk = 0; s->lim = NPOOL;
+        p = get(s); lo = get(s); hi = get(s);
+        if (!hi || !cval(s, p, out + 2, (uint8_t)(n - 2)) || !cval(s, lo, t[0], tl[0]) || !cval(s, hi, t[1], tl[1])) return 0;
+        s->in = in; s->len = len;
+        if (!raddinto(s, lo, hi)) return 0;
+        { term_t half = { 1, 2, 0, 1 }; if (!scale(&lo->n, &half) || reduce(s, lo) != 1) return 0; }
+        v = cmpr(s, lo, p);
+    }
+    if (v != 0 && v != 1 && v != -1) return 0;
+    for (k = 0, n = 0; k < 2; k++) {
+        if (k ? v < 0 : v > 0) continue;
+        if (n) out[n++] = T_OR;
+        out[n++] = x; out[n++] = T_EQ;
+        for (i = 0; i < tl[k]; i++) out[n++] = t[k][i];
+    }
+    return n;
+}
+#if defined(NOCALC) || defined(NOLS)      /* the ls build has them */
+#define fmtrig(s, cmd, out, mode) 0
+#endif
+
 static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
                       const uint8_t *ans, uint8_t mode, const uint8_t *(*look)(uint8_t))
 {
@@ -12379,16 +16089,28 @@ static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
     hard = own && !scalar(ans + 1, ans[0]);
     out[MAXOUT + 1] = cmd;                  /* symce_engine: a command, not an expression */
     n = 0;
+    if (cmd == C_NSOLVE) return len > MAXLEN ? error(out, "SYMCE LIMIT", "NSOLVE", "") : nsolve(in, len, out, mode, work);
     if (len > (cmd >= C_MDET ? 2 * MAXLEN : mode & MODE_EVAL ? 250 : MAXLEN) && !((cmd == C_SOLVE || cmd == C_CSOLVE) && in[0] == T_LBRACE && len <= 2 * MAXLEN)) goto limit;   /* a system: 6 equations */
     s.in = in; s.len = len; s.i = 0;
     s.pool = (rat_t *)work; s.top = 0; s.depth = 0; s.nv = 0;
     s.dec = mode & MODE_DEC;
     s.mp = mode & MODE_MP;
-    s.deg = mode & MODE_DEG; s.wide = s.noexp = 0;
-    s.lim = NPOOL; s.fn = mode & MODE_EVAL && !cmd ? C_TOLN : 0; s.home = 0; s.kn = 0; s.pl = 0; s.la = s.lb = 0; s.nk = 0; s.inans = 0; s.tb = 0;
-    s.look = look; s.sm = 0;
+    s.deg = mode & MODE_DEG; s.wide = s.noexp = s.rec = s.nbar = s.came = 0;
+    s.lim = NPOOL; s.fn = mode & MODE_EVAL && !cmd ? C_TOLN : 0; s.home = 0; s.kn = 0; s.pl = 0; s.la = s.lb = 0; s.gc = 0; s.nk = 0; s.inans = 0; s.tb = 0;
+    s.look = look; s.sm = 0; s.flip = 0;
     s.st = mode & MODE_STEP && cmd && !(mode & MODE_EVAL) ? (uint8_t *)work + STOFF : 0;
     streset(s.st);
+#ifndef NOSIDE
+    if (cmd > C_NSOLVE) {
+        n = numcmd(&s, cmd, name, out);
+        if (n == SYMCE_ERR) ERRAT();
+        return n;
+    }
+    if (cmd == C_FACTOR || cmd == C_CFACTOR) {     /* a whole number past int32_t */
+        if ((n = ifactor(&s, out))) return n;
+        s.i = 0; s.top = 0; s.depth = 0; streset(s.st);
+    }
+#endif
     if (cmd == C_SOLVE || cmd == C_CSOLVE) {    /* ", V" and maybe ")" close it */
         k = len - (len && in[len - 1] == T_RPAR);
         if (k >= 2 && in[k - 2] == T_COMMA && is_var(in[k - 1])) s.sm = (uint32_t)1 << (in[k - 1] - T_VAR0);
@@ -12412,6 +16134,28 @@ static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
             s.var[s.nv] = (uint8_t)(T_VAR0 + k);
             s.rank[k] = s.nv++;
         }
+    if (cmd == C_SOLVE && len && in[0] != T_LBRACE) {          /* parts joined by and, or */
+        int depth = 0;
+        for (k = 0; k < len && (depth || in[k] != T_COMMA); k += 1 + two(in[k])) {
+            if (!depth && (in[k] == T_AND || in[k] == T_OR)) {
+                n = compound(&s, off, in[k], out, mode);
+                if (n == SYMCE_ERR) ERRAT();
+                if (n && n != SYMCE_ERR && width(out, n, s.mp) > wmax) goto wide;
+                return n;
+            }
+            depth += opens(in[k]) - (in[k] == T_RPAR);
+        }
+    }
+    if (cmd == C_FMIN || cmd == C_FMAX) {
+        n = fmtrig(&s, cmd, out, mode);
+        if (n == SYMCE_ERR) ERRAT();
+        if (n && n != SYMCE_ERR && s.st) {
+            stept(&s, SR_FMT, 0, 0, 0, 0);
+            stept(&s, cmd == C_FMIN ? SR_FMW : SR_FMX, 0, 0, out, n);
+        }
+        if (n) return n != SYMCE_ERR && width(out, n, s.mp) > wmax ? error(out, "TOO WIDE", name, "") : n;
+        s.i = 0; s.top = 0; s.depth = 0; s.nk = 0; s.lim = NPOOL; s.fn = s.home = s.noexp = 0;
+    }
     if (cmd >= C_TOLN) {
         n = cmd >= C_DISTANCE ? sidecmd(&s, cmd, name, out) :
             cmd > C_TCOLLECT ? calcx(&s, cmd, name, out) : fncmd(&s, cmd, name, out);
@@ -12427,7 +16171,7 @@ static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
        splitting quadratics over their roots. */
     if (cmd)
         for (split = 1; ; split = 0) {
-            s.i = 0; s.top = 0; s.depth = 0; streset(s.st);
+            s.i = 0; s.top = 0; s.depth = 0; streset(s.st); s.came = s.nbar = 0;
             n = (cmd == C_SOLVE || cmd == C_CSOLVE) && in[0] == T_LBRACE ? systems(&s, cmd, name, out)
                                                                          : command(&s, cmd, name, out, split);
             if (!n && cmd == C_DERIV) {         /* with functions, or an order */
@@ -12435,8 +16179,9 @@ static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
                 n = calcx(&s, cmd, name, out);
             }
 #if !defined(NODESOLVE) && !defined(NOSTEPSX)
-            if (!n && cmd == C_SOLVE && in[0] != T_LBRACE) n = fxsolve(&s, out);     /* with e^( a^X ln( log( */
+            if (!n && cmd == C_SOLVE && in[0] != T_LBRACE) n = fxsolve(&s, out, 0);     /* with e^( a^X ln( log( */
 #endif
+            if (n && cmd >= C_SOLVE && cmd <= C_NROOTS) n = barred(&s, cmd, name, out, n, split);
             if (n == SYMCE_ERR) ERRAT();
             if (n == SYMCE_ERR || (n && (width(out, n, s.mp) <= wmax || (s.wide && s.st)))) return n;
             if (cmd < C_FACTOR || !split) goto wide;
@@ -12458,7 +16203,7 @@ static uint8_t engine(const uint8_t *in, unsigned len, uint8_t *out, void *work,
     if (!hard && !nest) return 0;
 wide:
     if (n && n != MWIDE && (cmd || hard || nest)) return n;         /* past the screen: symce_engine hands it to the answer view */
-    if (n && (cmd || hard || nest)) return error(out, "TOO WIDE", s.mp ? "" : "TRY MATHPRINT", "");
+    if (n && (cmd || hard || nest)) return error(out, "TOO WIDE", "", "");
     if (n) return 0;
 limit:
     return cmd || hard || nest ? error(out, "SYMCE LIMIT", cmd ? name : nest ? "NESTED" : "ANS", "") : 0;
@@ -12966,7 +16711,7 @@ uint8_t SYMCE_ENGINE(const uint8_t *in, unsigned len, uint8_t *out, void *work,
 #endif
     if (n && n != SYMCE_ERR && mode & MODE_STEP && !(mode & 0x80) && !st[1] && !st[2]) asteps(work, out, n, mode);   /* stepsalg */
     if (n && mode & MODE_STEP && (n != SYMCE_ERR || (st[67] && st[1] && !st[2]))) {      /* the answer ends the log; steps that failed are none */
-        if (st[2] & 2) st[1] = 0;
+        if (st[2] & 2) { st[1] = 0; st[68] = STHDR & 255; st[69] = STHDR >> 8; }     /* the answer goes where the first step was: steps_show walks st[1] steps to it */
         w = st[68] | st[69] << 8;
         st[w] = n == SYMCE_ERR ? 0 : totok(out, n, st + w + 1);
         st[68] = (uint8_t)(w + 1 + st[w]); st[69] = (uint8_t)((w + 1 + st[w]) >> 8);

@@ -517,7 +517,7 @@ gkeyClr:
     jp ti.ClrRawKeyHook
 
 ; The raw key hook follows the settings: khook while the GRAPH key is SymCE's, else khook_cas
-; (only + in 2nd MATH) while the CAS is on, else none. Clears only a body of ours.
+; (+ and the editor's picks in 2nd MATH) while the CAS is on, else none. Clears only a body of ours.
 khookSync:
     call gkeyIsOn
     ret z
@@ -1105,7 +1105,7 @@ menuKey:
     ret
 
 ; ALPHA+DOWN > Graph Ans, from the home hook (.Lgans): Ans into the first empty Yn (Y1 when none is), as a
-; store the engine does (symce_engine, mode 80h: no entry, Ans is the answer), then the grapher, left the way
+; store the engine does (symce_engine, mode 81h: no entry, Ans is the answer), then the grapher, left the way
 ; menuKey leaves it. The hook's frame is gone; on no store it returns to the hook's caller, key swallowed.
 graphAns:
     push hl
@@ -1147,7 +1147,7 @@ graphAns:
     ld (hl), c
     ld hl, 0
     push hl                             ; look
-    ld l, 80h
+    ld l, 81h                           ; not 80h alone: that is MODE_WRAP, which wrote over lastAns
     push hl                             ; mode
     ld hl, 0D0EE20h
     push hl                             ; lastAns
@@ -1257,6 +1257,67 @@ symce_lhook:
     dl symce_menu + 12                  ; menu_err: the error screens' lines
 include '../obj/font.inc'
 
+; A key in the TEST menu (B = it too): + is the help screen; a pick on a SymCE tab in the program editor is
+; typed by menu.c's menu_edit (the editor itself ignores the tabs' key 0x21). Z: the OS's key, else done with
+; A = the key for the OS.
+mathMenu:
+    cp a, ti.kAdd
+    jq nz, edPick
+    call mathHelp
+    ret z
+    cp a, ti.kEnter                     ; the help screen's ENTER: pick the item
+    jq nz, .nz
+    call edPick
+    ret nz
+    ld a, ti.kEnter
+.nz:
+    or a, a
+    ret
+
+edPick:                                 ; A = key. Z: the OS's, A kept; NZ: A = the key for the OS, or eaten
+    push hl
+    push de
+    push bc
+    ld l, a
+    push hl
+    res ti.indicRun, (iy + ti.indicFlags)
+    call symce_menu + 32                ; menu_edit(key)
+    ld iy, ti.flags                     ; C clobbers IY
+    pop hl
+    ld h, a
+    ld a, l
+    pop bc
+    pop de
+    dec h
+    jq z, .eaten
+    dec h
+    pop hl
+    jq z, .clear
+    cp a, a
+    ret
+.clear:
+    ld a, ti.kClear                     ; close the menu
+    or a, a
+    ret
+.eaten:
+    pop hl
+    set 1, (iy + 40)                    ; (8C48C: the monitor goes back for a key)
+    or a, a
+    ret
+
+; The pick waiting for the menu to close (menu_edit). A = key; flags as edPick.
+edType:
+    push af
+    ld a, (0D0EE1Fh)
+    or a, a
+    jq z, .no
+    pop af
+    jq edPick
+.no:
+    pop af
+    cp a, a
+    ret
+
 ; + in 2nd MATH on a SymCE tab's item (src/menu.c, menu_help): the help screen. Z: not ours, the
 ; OS's + goes on. Else A = the key for the OS: kEnter or kQuit as the screen was left, or the
 ; key eaten (the monitor is told to wait for the next one).
@@ -1282,7 +1343,7 @@ mathHelp:
     xor a, a
     ret
 
-; The raw key hook while the GRAPH key is TI's: only the CAS's + (mathHelp). One slot, so this
+; The raw key hook while the GRAPH key is TI's: only the CAS's keys in 2nd MATH (mathMenu). One slot, so this
 ; is khook with less (khookSync arms one or the other).
 symce_khook_cas:
     db 83h
@@ -1290,11 +1351,17 @@ symce_khook_cas:
     ld b, a
     ld a, (ti.menuCurrent)
     cp a, 9
+    jq z, .math
+    or a, a
     jq nz, .pass
     ld a, b
-    cp a, ti.kAdd
-    jq nz, .pass
-    call mathHelp
+    call edType
+    jq z, .pass
+    pop bc
+    ret
+.math:
+    ld a, b
+    call mathMenu
     jq z, .pass
     pop bc
     ret
@@ -1337,6 +1404,12 @@ symce_khook:
     ld (GWX), a                         ; no menu up: a Text( menu marker is stale
     ld (GWX + 1), a
     ld a, b
+    call edType
+    jq z, .noed
+    pop bc
+    ret
+.noed:
+    ld a, b
     cp a, ti.kCalc                      ; the menu is about to open: the home cursor, before it moves it (the menu hook's event 4 does this for ZOOM)
     jq nz, .nomenu
     push hl
@@ -1346,9 +1419,7 @@ symce_khook:
     jq .nomenu
 .mathmenu:
     ld a, b
-    cp a, ti.kAdd
-    jq nz, .nomenu
-    call mathHelp
+    call mathMenu
     jq z, .nomenu
     pop bc
     ret

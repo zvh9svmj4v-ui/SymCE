@@ -17,6 +17,7 @@ ineqlib.ENC['π'] = 0xAC
 ineqlib.DEC[0xAC] = 'π'
 ineqlib.DEC[0xDE] = 'e'
 ineqlib.DEC[0x3B] = 'ᴇ'
+FN[' and '], FN[' or '] = 0x40, 0x3C
 
 
 def enc(s):
@@ -34,7 +35,7 @@ def dec(b):
 
 
 def sdec(b):                                     # a logged step: token 0x2C is i, the comma is 0x2B
-    return dec(bytes(b).replace(b'\x2c', b'\xd7'))
+    return dec(bytes(b).replace(b'\x2c', b'\xd7')).replace('<bb><b3>', 'd')
 
 RULES = ['Subtract', 'Add', 'Divide both sides by', 'Multiply both sides by', 'Each term', 'Power rule', 'Chain rule',
          'Product rule', 'Add the results', 'Derivative of the top', 'Derivative of the bottom', 'Quotient rule',
@@ -252,8 +253,11 @@ RULES = ['Subtract', 'Add', 'Divide both sides by', 'Multiply both sides by', 'E
          'D int',
          'D exp',
          'D inv',
+         'Root passes',
+         'I tan', 'I cot', 'I back', 'I solve', 'L flip', 'Bottom 0',
          # end stepscalc
-         ]
+         # quadratic roots
+         'Q let', 'Q int', 'Q ant', 'Q back', 'Q split', 'Q ln', 'S exp', 'I lnp', 'C each', 'C and', 'C or', 'Q biq', 'F trig']
 
 
 SEEN = set()
@@ -294,6 +298,11 @@ class Cli:
 
 
 GOLDEN = [
+    ('SOLVE({X^2+Y^2=13,X^2-Y^2=5},{X,Y})', '{X=-3,Y=-2},{X=3,Y=-2},{X=-3,Y=2},{X=3,Y=2}', [('Solve equation', '1', 'X²=13-Y²'), ('Put that in', '', '8-2Y²=0'), ('Add', '4', 'Y²=4'), ('Square root', '', 'Y=-2 or Y=2')]),
+    ('SOLVE(3X+2>5 and X<4,X)', '1<X<4', [('C each', '', 'X>1<40>X<4'), ('C and', '', '1<X<4')]),
+    ('SOLVE(X<1 or X>3,X)', 'X<1 or X>3', [('C each', '', 'X<1 or X>3'), ('C or', '', 'X<1 or X>3')]),
+    ('SOLVE(~3<2X+1 and 2X+1≤7,X)', '-2<X≤3', [('C each', '', 'X>-2<40>X≤3'), ('C and', '', '-2<X≤3')]),
+    ('SOLVE(X^2=5 and X>0,X)', 'X=√(5)', [('C each', '', 'X=-√(5) or X=√(5)<40>X>0'), ('C and', '', 'X=√(5)')]),
     ('SOLVE(~2X+3>7,X)', 'X<-2', [('Move everything', '', '-2X-4>0'), ('Add', '4', '-2X>4'), ('Flip the sign', '', ''), ('Divide both sides by', '-2', 'X<-2')]),
     ('SOLVE(X^2-4>0,X)', 'X<-2 or X>2', [('Boundary values', '', 'X=-2 or X=2'), ('Test a number', '', '')]),
     ('SOLVE(abs(X-1)=3,X)', 'X=-2 or X=4', [('Absolute value cases', '', 'X-1=3 or X-1=-3'), ('Solve each case', '', 'X=-2 or X=4')]),
@@ -342,11 +351,15 @@ GOLDEN = [
     ('SOLVE({Y=2,X+Y=3},{X,Y})', 'X=1<40>Y=2', [('Put the pivot', '1', 'X+Y=3'), ('Clear that', '1', 'X=1')]),
     ('SOLVE(√X+1)=3,X)', 'X=8', [('Get the root', '', '√(X+1)=3'), ('Square both', '', '9=X+1'), ('Swap', '', 'X+1=9'), ('Subtract', '1', 'X=8')]),
     ('SOLVE(√X)=X-2,X)', 'X=4', [('Get the root', '', '√(X)=X-2'), ('Square both', '', 'X²-4X+4=X'), ('Move everything', '', 'X²-5X+4=0'), ('Find two numbers', '4,-5,-4,-1', ''), ('Factor the left side', '', '(X-4)(X-1)=0'), ('Set to 0', 'X-1', 'X=1'), ('Set to 0', 'X-4', 'X=4'), ('Root fails', '1', '')]),
+    ('INTEGRAL(√4-X^2),X)', 'X√(4-X²)/2+2sin⁻¹(X/2)', [('Q let', 'X=2sin(T),dX=2cos(T)dT', ''), ('Q int', '', '4cos(T)²'), ('Q ant', '', '2(T+sin(T)cos(T))'), ('Q back', 'T=sin⁻¹(X/2)', 'X√(4-X²)/2+2sin⁻¹(X/2)'), ('I c', '', 'X√(4-X²)/2+2sin⁻¹(X/2)+C')]),
+    ('INTEGRAL(√X^2+1),X)', 'X√(X²+1)/2+ln(X+√(X²+1))/2', [('Q split', '1/2', 'X√(X²+1)/2'), ('Q ln', '', 'ln(X+√(X²+1))'), ('I any', '√(X²+1)', 'X√(X²+1)/2+ln(X+√(X²+1))/2'), ('I c', '', 'X√(X²+1)/2+ln(X+√(X²+1))/2+C')]),
+    ('INTEGRAL(1/√X^2-4),X)', 'ln(abs(X+√(X²-4)))', [('Q ln', '', 'ln(abs(X+√(X²-4)))'), ('I c', '', 'ln(abs(X+√(X²-4)))+C')]),
+    ('SUM(2^X/X!,X,1,ᴇ99)', 'e^(2)-1', [('S exp', '', 'e^(2)-1')]),
     ('INTEGRAL(X*sin(X),X)', 'sin(X)-Xcos(X)', [('I pu', 'X,sin(X)', ''), ('I pv', '1,-cos(X)', ''), ('I ps', '-cos(X)', '-sin(X)'), ('I pf', '', 'sin(X)-Xcos(X)'), ('I c', '', 'sin(X)-Xcos(X)+C')]),
     ('INTEGRAL(ln(X),X)', 'Xln(X)-X', [('I pu', 'ln(X),1', ''), ('I pv', '1/X,X', ''), ('I ps', '1', 'X'), ('I pf', '', 'Xln(X)-X'), ('I c', '', 'Xln(X)-X+C')]),
     ('INTEGRAL(√2X+1),X,0,4)', '26/3', [('I usub', '2X+1,2', ''), ('I uint', '', '√(U)/2'), ('I root', '√(U)', '2U√(U)/3'), ('I keep', '1/2,2U√(U)/3', 'U√(U)/3'), ('I uback', '2X+1', '2X√(2X+1)/3+√(2X+1)/3'), ('I fb', '4', '2(4)√(2(4)+1)/3+√(2(4)+1)/3=9'), ('I fa', '0', '2(0)√(2(0)+1)/3+√(2(0)+1)/3=1/3'), ('I fd', '0,4', '9-1/3=26/3')]),
     ('INTEGRAL(X/(X+1),X)', 'X-ln(abs(X+1))', [('I pfr', '', '1-1/(X+1)'), ('I pfi', '', 'X-ln(abs(X+1))'), ('I c', '', 'X-ln(abs(X+1))+C')]),
-    ('INTEGRAL(1/(X^2-1),X,2,3)', 'ln(3)/2-ln(4)/2+ln(2)/2', [('I pfr', '', '1/(2(X-1))-1/(2(X+1))'), ('I pfi', '', 'ln(abs(X-1))/2-ln(abs(X+1))/2'), ('I fb', '3', 'ln(abs(3-1))/2-ln(abs(3+1))/2=ln(2)/2-ln(4)/2'), ('I fa', '2', 'ln(abs(2-1))/2-ln(abs(2+1))/2=-ln(3)/2'), ('I fd', '2,3', 'ln(2)/2-ln(4)/2-(-ln(3)/2)=ln(3)/2+ln(2)/2-ln(4)/2')]),
+    ('INTEGRAL(1/(X^2-1),X,2,3)', 'ln(2)/2+ln(3)/2-ln(4)/2', [('I pfr', '', '1/(2(X-1))-1/(2(X+1))'), ('I pfi', '', 'ln(abs(X-1))/2-ln(abs(X+1))/2'), ('I fb', '3', 'ln(abs(3-1))/2-ln(abs(3+1))/2=ln(2)/2-ln(4)/2'), ('I fa', '2', 'ln(abs(2-1))/2-ln(abs(2+1))/2=-ln(3)/2'), ('I fd', '2,3', 'ln(2)/2-ln(4)/2-(-ln(3)/2)=ln(2)/2+ln(3)/2-ln(4)/2')]),
     ('SOLVE({Y=X²,X+Y=2},{X,Y})', '{X=-2,Y=4},{X=1,Y=1}', [('Solve equation', '1', 'Y=X²'), ('Put that in', '', 'X²+X-2=0'), ('Find two numbers', '-2,1,-1,2', ''), ('Factor the left side', '', '(X-1)(X+2)=0'), ('Set to 0', 'X+2', 'X=-2'), ('Set to 0', 'X-1', 'X=1')]),
     ('FACTOR(X^2+X+1)', 'X²+X+1', [('Discriminant value', '', '1^2-4*1*1=-3'), ('No real roots', '', '')]),
     ('DISTANCE((1,2),(4,6))', '5', [('Put the points in the distance formula', '', '√((4-1)²+(6-2)²)'), ('Subtract inside the brackets', '', '√(3²+4²)'), ('Square and add', '', '√(25)'), ('The answer', '', '5')]),
@@ -471,6 +484,8 @@ GOLDEN = [
     ('SUM(1/X,X,1,4)', '25/12', [('U list', '', '1/1+1/2+1/3+1/4'), ('U values', '', '1+1/2+1/3+1/4'), ('U sum', '', '25/12')]),
     ('PRODUCT(X+1,X,1,4)', '120', [('P list', '', '(1+1)*(2+1)*(3+1)*(4+1)'), ('P values', '', '2*3*4*5'), ('P product', '', '120')]),
     ('FMIN(X^2-2X,X)', 'X=1', [('F deriv', '', '2X-2'), ('F root', '1', '1²-2(1)=-1'), ('F min', '', 'X=1')]),
+    ('FMIN(sin(X),X)', 'X=3π/2+2πN', [('F trig', '', ''), ('F min', '', 'X=3π/2+2πN')]),
+    ('FMAX(sin(X),X,0,1)', 'X=1', [('F trig', '', ''), ('F max', '', 'X=1')]),
     ('FMAX(X^3-3X,X,~2,2)', 'X=-1 or X=2', [('F deriv', '', '3X²-3'), ('F root', '-1', '(-1)³-3(-1)=2'), ('F root', '1', '1³-3(1)=-2'), ('F end', '-2', '(-2)³-3(-2)=-2'), ('F end', '2', '2³-3(2)=2'), ('F max', '', 'X=-1 or X=2')]),
     ('ARCLEN(X,X,0,1)', '√(2)', [('A deriv', '', '1'), ('A formula', '', '√(1+1²)'), ('A int', '0,1', '√(2)')]),
     ('ARCLEN(X^2/4-ln(X)/2,X,1,2)', 'ln(2)/2+3/4', [('A deriv', '', '(X²-1)/(2X)'), ('A formula', '', '√(1+((X²-1)/(2X))²)'), ('A root', '', '(X²+1)/(2X)'), ('A int', '1,2', 'ln(2)/2+3/4')]),
@@ -551,11 +566,34 @@ GOLDEN = [
     ('LIMIT((1+1/X)^X,X,ᴇ99)', 'e', [('L one', '', '1'), ('L exp', '', 'e')]),
     ('LIMIT((1+2X)^(1/X),X,0)', 'e^(2)', [('L one', '', '2'), ('L exp', '', 'e^(2)')]),
     ('LIMIT(tan⁻¹(X),X,ᴇ99)', 'π/2', [('L put', 'tan⁻¹(X),π/2', ''), ('L inf', 'π/2,1', ''), ('L inf same', '', 'π/2')]),
+    ('SOLVE(sin(2X)=cos(X),X)', 'X=π/6+2πN or X=π/2+πN or X=5π/6+2πN', [('Double angle', '', '2sin(X)cos(X)=cos(X)'), ('Move everything', '', '2sin(X)cos(X)-cos(X)=0'), ('Factor the left side', '', 'cos(X)(2sin(X)-1)=0'), ('Set to 0', '2sin(X)-1', '2sin(X)-1=0'), ('Add', '1', '2sin(X)=1'), ('Divide both sides by', '2', 'sin(X)=1/2'), ('T in sin', '', 'X=π/6'), ('T all sin', '', 'X=π/6 or X=5π/6'), ('T period', '', 'X=π/6+2πN or X=5π/6+2πN'), ('Set to 0', 'cos(X)', 'cos(X)=0'), ('T in cos', '', 'X=π/2'), ('T all cos', '', 'X=π/2 or X=3π/2'), ('T period', '', 'X=π/2+πN'), ('T all', '', 'X=π/6+2πN or X=π/2+πN or X=5π/6+2πN')]),
+    ('SOLVE(sin(2X)=sin(X),X)', 'X=πN or X=π/3+2πN or X=5π/3+2πN', [('Double angle', '', '2sin(X)cos(X)=sin(X)'), ('Move everything', '', '2sin(X)cos(X)-sin(X)=0'), ('Factor the left side', '', 'sin(X)(2cos(X)-1)=0'), ('Set to 0', '2cos(X)-1', '2cos(X)-1=0'), ('Add', '1', '2cos(X)=1'), ('Divide both sides by', '2', 'cos(X)=1/2'), ('T in cos', '', 'X=π/3'), ('T all cos', '', 'X=π/3 or X=5π/3'), ('T period', '', 'X=π/3+2πN or X=5π/3+2πN'), ('Set to 0', 'sin(X)', 'sin(X)=0'), ('T in sin', '', 'X=0'), ('T all sin', '', 'X=0 or X=π'), ('T period', '', 'X=πN'), ('T all', '', 'X=πN or X=π/3+2πN or X=5π/3+2πN')]),
+    ('SOLVE(√X+5)-√X)=1,X)', 'X=4', [('Get the root', '', '√(X+5)=√(X)+1'), ('Square both', '', 'X+5=X+2√(X)+1'), ('Get the root', '', '2√(X)=4'), ('Square both', '', '4X=16'), ('Divide both sides by', '4', 'X=4'), ('Root passes', '4', 'X=4')]),
+    ('SOLVE(abs(X-1)=abs(X+2),X)', 'X=-1/2', [('Get the root', '', 'abs(X-1)=abs(X+2)'), ('Square both', '', 'X²-2X+1=X²+4X+4'), ('Subtract', 'X²', '1-2X=4X+4'), ('Subtract', '4X', '1-6X=4'), ('Subtract', '1', '-6X=3'), ('Divide both sides by', '-6', 'X=-1/2'), ('Root passes', '-1/2', 'X=-1/2')]),
+    ('SOLVE(√2X+1)=√X+4),X)', 'X=3', [('Get the root', '', '√(2X+1)=√(X+4)'), ('Square both', '', '2X+1=X+4'), ('Subtract', 'X', 'X+1=4'), ('Subtract', '1', 'X=3'), ('Root passes', '3', 'X=3')]),
+    ('SOLVE(√3X+1)-√X+4)=1,X)', 'X=5', [('Get the root', '', '√(3X+1)=√(X+4)+1'), ('Square both', '', '3X+1=X+2√(X+4)+5'), ('Get the root', '', '2√(X+4)=2X-4'), ('Square both', '', '4X+16=4X²-16X+16'), ('Move everything', '', '4X²-20X=0'), ('Divide both sides by', '4', 'X²-5X=0'), ('Factor the left side', '', 'X(X-5)=0'), ('Set to 0', 'X', 'X=0'), ('Set to 0', 'X-5', 'X=5'), ('Root fails', '0', ''), ('Root passes', '5', 'X=5')]),
+    ('SOLVE(AX^2+BX+C=0,X)', 'X=(-B-√(B²-4AC))/(2A) or X=(-B+√(B²-4AC))/(2A)', [('Quadratic formula', 'A,B,C', ''), ('Discriminant value', '', 'B²-4*A*C=B²-4AC'), ('Put in the formula', '', 'X=(-B-√(B²-4AC))/(2A) or X=(-B+√(B²-4AC))/(2A)')]),
+    ('SOLVE(2AX^2+4BX+2C=0,X)', 'X=(-B-√(B²-AC))/A or X=(-B+√(B²-AC))/A', [('Quadratic formula', 'A,2B,C', ''), ('Discriminant value', '', '(2B)²-4*A*C=4B²-4AC'), ('Put in the formula', '', 'X=(-B-√(B²-AC))/A or X=(-B+√(B²-AC))/A')]),
+    ('SOLVE(X^4-5X^2+2=0,X)', 'X=-√((5+√(17))/2) or X=-√((5-√(17))/2) or X=√((5-√(17))/2) or X=√((5+√(17))/2)', [('Q biq', '1,-5,2', ''), ('Simplify roots', '', 'X=-√((5+√(17))/2) or X=-√((5-√(17))/2) or X=√((5-√(17))/2) or X=√((5+√(17))/2)')]),
+    ('SOLVE(AX^2+BX=C,X)', 'X=(-B-√(4AC+B²))/(2A) or X=(-B+√(4AC+B²))/(2A)', [('Move everything', '', 'AX²+BX-C=0'), ('Quadratic formula', 'A,B,-C', ''), ('Discriminant value', '', 'B²-4*A*(-C)=4AC+B²'), ('Put in the formula', '', 'X=(-B-√(4AC+B²))/(2A) or X=(-B+√(4AC+B²))/(2A)')]),
+    ('INTEGRAL(cos(X)ln(sin(X)),X,1,2)', '-sin(2)+sin(1)+ln(sin(2))sin(2)-sin(1)ln(sin(1))', [('I usub', 'sin(X),cos(X)', ''), ('I uint', '', 'ln(U)'), ('I any', 'ln(U)', 'Uln(U)-U'), ('I uback', 'sin(X)', 'sin(X)ln(sin(X))-sin(X)'), ('I fb', '2', 'sin(2)ln(sin(2))-sin(2)'), ('I fa', '1', 'sin(1)ln(sin(1))-sin(1)'), ('I fd', '1,2', '-sin(2)+sin(1)+ln(sin(2))sin(2)-sin(1)ln(sin(1))')]),
+    ('INTEGRAL(cos(T)e^(sin(T)),T,0,X)', 'e^(sin(X))-1', [('I usub', 'sin(T),cos(T)', ''), ('I uint', '', 'e^(U)'), ('I any', 'e^(U)', 'e^(U)'), ('I uback', 'sin(T)', 'e^(sin(T))'), ('I fb', 'X', 'e^(sin(X))=e^(sin(X))'), ('I fa', '0', 'e^(sin(0))=1'), ('I fd', '0,X', 'e^(sin(X))-1=e^(sin(X))-1')]),
+    ('INTEGRAL(cos(X)e^(sin(X)),X,0,π)', '0', [('I usub', 'sin(X),cos(X)', ''), ('I uint', '', 'e^(U)'), ('I any', 'e^(U)', 'e^(U)'), ('I uback', 'sin(X)', 'e^(sin(X))'), ('I fb', 'π', 'e^(sin(π))=1'), ('I fa', '0', 'e^(sin(0))=1'), ('I fd', '0,π', '1-1=0')]),
+    ('INTEGRAL(1/cos(X)^2,X)', 'tan(X)', [('I tan', 'X', 'tan(X)'), ('I c', '', 'tan(X)+C')]),
+    ('INTEGRAL(1/sin(X)^2,X)', '-cos(X)/sin(X)', [('I cot', 'X', '-cos(X)/sin(X)'), ('I c', '', '-cos(X)/sin(X)+C')]),
+    ('INTEGRAL(e^(X)sin(X),X)', 'e^(X)sin(X)/2-e^(X)cos(X)/2', [('I pu', 'sin(X),e^(X)', ''), ('I pv', 'cos(X),e^(X)', ''), ('I pu', 'cos(X),e^(X)', ''), ('I pv', '-sin(X),e^(X)', ''), ('I back', '', 'I=e^(X)sin(X)-e^(X)cos(X)-I'), ('I solve', '2', 'I=e^(X)sin(X)/2-e^(X)cos(X)/2'), ('I c', '', 'e^(X)sin(X)/2-e^(X)cos(X)/2+C')]),
+    ('INTEGRAL(3e^(2X)sin(5X),X)', '6e^(2X)sin(5X)/29-15e^(2X)cos(5X)/29', [('I pu', '3sin(5X),e^(2X)', ''), ('I pv', '15cos(5X),e^(2X)/2', ''), ('I pu', '15cos(5X),e^(2X)', ''), ('I pv', '-75sin(5X),e^(2X)/2', ''), ('I back', '', 'I=3e^(2X)sin(5X)/2-15e^(2X)cos(5X)/4-(25/4)I'), ('I solve', '29/4', 'I=6e^(2X)sin(5X)/29-15e^(2X)cos(5X)/29'), ('I c', '', '6e^(2X)sin(5X)/29-15e^(2X)cos(5X)/29+C')]),
+    ('INTEGRAL(ln(X)^2,X)', 'Xln(X)²-2Xln(X)+2X', [('I pu', 'ln(X)²,1', ''), ('I pv', '2ln(X)/X,X', ''), ('I ps', '2ln(X)', '2Xln(X)-2X'), ('I pf', '', 'Xln(X)²-2Xln(X)+2X'), ('I c', '', 'Xln(X)²-2Xln(X)+2X+C')]),
+    ('INTEGRAL(ln(X)^2,X,1,2)', '2ln(2)²-4ln(2)+2', [('I pu', 'ln(X)²,1', ''), ('I pv', '2ln(X)/X,X', ''), ('I ps', '2ln(X)', '2Xln(X)-2X'), ('I pf', '', 'Xln(X)²-2Xln(X)+2X'), ('I fb', '2', '2ln(2)²-2(2)ln(2)+2(2)=2ln(2)²-4ln(2)+4'), ('I fa', '1', '1ln(1)²-2(1)ln(1)+2(1)=2'), ('I fd', '1,2', '2ln(2)²-4ln(2)+4-2=2ln(2)²-4ln(2)+2')]),
+    ('LIMIT(X*sin(1/X),X,ᴇ99)', '1', [('L flip', 'T,1/X', ''), ('L series', 'T=0,T,T', ''), ('L same', '', '1')]),
+    ('LIMIT(X*ln(1+2/X),X,ᴇ99)', '2', [('L flip', 'T,1/X', ''), ('L series', 'T=0,2T,T', ''), ('L same', '', '2')]),
+    ('LIMIT(X*sin(1/X),X,~ᴇ99)', '1', [('L flip', 'T,-1/X', ''), ('L series', 'T=0,T,T', ''), ('L same', '', '1')]),
 ]
 NOSTEPS = ['EXPAND(X^2+X)']
 # steps(E) answers as E does (nothing about the answer may change), and the last step of a SOLVE or
 # DERIV is the answer it explains
-CORPUS = ['SOLVE(cos(X)=1/2,X)', 'SOLVE(sin(X)=~1,X)', 'SOLVE(tan(X)=√3),X)', 'SOLVE(sin(X)^2=1,X)', 'SOLVE(e^(X)=5,X)', 'SOLVE(4^X=2^(X+3),X)', 'SOLVE(3^(X+1)=9,X)', 'SOLVE(2^(X-1)=5,X)', 'SOLVE(9^X=3^(X+2),X)', 'SOLVE(2^X=4^(X+1),X)', 'SOLVE(2^(X+1)=3^X,X)', 'SOLVE(5^(2X)=2^(X+3),X)', 'SOLVE(2^(1-X)=3^X,X)', 'SOLVE(ln(X^2)=4,X)', 'SOLVE(ln(X^2)=0,X)', 'SOLVE(2^X=8,X)', 'SOLVE(3e^(X)=9,X)', 'SOLVE(ln(X)=3,X)', 'SOLVE(log(X)=2,X)', 'SOLVE(ln(2X+1)=ln(5),X)', 'SOLVE(e^(2X)-3e^(X)+2=0,X)', 'SOLVE(1000(1.05)^X=2000,X)', 'SOLVE(5e^(0.3X)=40,X)', 'SOLVE(2ln(X)=4,X)', 'SOLVE(ln(X)+ln(2)=3,X)', 'SOLVE(e^(X)=0,X)', 'SOLVE(ln(2X+1)=3,X)', 'SOLVE(2X+3=7,X)', 'SOLVE(0.5X=3,X)', 'SOLVE(2(X+1)=8,X)', 'SOLVE(5=2X+1,X)', 'SOLVE(X=X+1,X)', 'SOLVE(2X=2X,X)',
+CORPUS = ['SOLVE(e^(2X)=e^(X)+1,X)', 'SOLVE(e^(2X)-3e^(X)+1=0,X)', 'SOLVE(4^X-2^X-1=0,X)', 'SOLVE(sin(2X)=cos(X),X)', 'SOLVE(sin(2X)=sin(X),X)', 'SOLVE(sin(X)=cos(X),X)', 'SOLVE(cos(2X)=cos(X),X)', 'SOLVE(abs(X-1)=abs(X+2),X)', 'SOLVE(√X+5)-√X)=1,X)', 'SOLVE(12sin(X)^2-7sin(X)+1=0,X)', 'SOLVE(AX^2+BX+C=0,X)', 'NSOLVE(X=cos(X),X)', 'INTEGRAL(1/cos(X)^2,X)', 'INTEGRAL(ln(X)^2,X)', 'INTEGRAL(cos(X)ln(sin(X)),X,1,2)', 'DERIVAT(ln(sin(X)),X,1)',
+          'SOLVE(cos(X)=1/2,X)', 'SOLVE(sin(X)=~1,X)', 'SOLVE(tan(X)=√3),X)', 'SOLVE(sin(X)^2=1,X)', 'SOLVE(e^(X)=5,X)', 'SOLVE(4^X=2^(X+3),X)', 'SOLVE(3^(X+1)=9,X)', 'SOLVE(2^(X-1)=5,X)', 'SOLVE(9^X=3^(X+2),X)', 'SOLVE(2^X=4^(X+1),X)', 'SOLVE(2^(X+1)=3^X,X)', 'SOLVE(5^(2X)=2^(X+3),X)', 'SOLVE(2^(1-X)=3^X,X)', 'SOLVE(ln(X^2)=4,X)', 'SOLVE(ln(X^2)=0,X)', 'SOLVE(2^X=8,X)', 'SOLVE(3e^(X)=9,X)', 'SOLVE(ln(X)=3,X)', 'SOLVE(log(X)=2,X)', 'SOLVE(ln(2X+1)=ln(5),X)', 'SOLVE(e^(2X)-3e^(X)+2=0,X)', 'SOLVE(1000(1.05)^X=2000,X)', 'SOLVE(5e^(0.3X)=40,X)', 'SOLVE(2ln(X)=4,X)', 'SOLVE(ln(X)+ln(2)=3,X)', 'SOLVE(e^(X)=0,X)', 'SOLVE(ln(2X+1)=3,X)', 'SOLVE(2X+3=7,X)', 'SOLVE(0.5X=3,X)', 'SOLVE(2(X+1)=8,X)', 'SOLVE(5=2X+1,X)', 'SOLVE(X=X+1,X)', 'SOLVE(2X=2X,X)',
           'SOLVE(2X+Y=7,X)', 'SOLVE(2X+3=7,Y)', 'DERIV(5X^2/3,X)', 'DERIV(1/X,X)', 'DERIV(sin(2X),X)', 'DERIV(sin(X)cos(X),X)',
           'DERIV(X^4-3X^2+X-9,X)', 'DERIV(X^2*sin(X),X,2)', 'DERIV(ln(X)/X,X)', 'DERIV(5,X)', 'FACTOR(2X^3-8X)', 'EXPAND((X+1)^3)',
           'SOLVE(X^2-2=0,X)', 'SOLVE(X^2+1=0,X)', 'SOLVE(X^4-5X^2+4=0,X)', 'FACTOR(12)', 'FACTOR(X^2-1)', 'FACTOR(-X^2+4)', 'FACTOR(X^2Y-Y)', 'FACTOR(6X^2+X-1)', 'FACTOR(X^4-1)', 'FACTOR(1/2)', 'FACTOR((X^2-1)/(X+1))', 'SOLVE((X^2-1)/(X+1)=0,X)', 'NROOTS(X^3-2X-5)', 'SOLVE(X/2=Y,X)', 'SOLVE(√X+1)=3,X)', 'INTEGRAL(X*sin(X),X)', 'INTEGRAL(√2X+1),X)', 'INTEGRAL(X/(X+1),X)', 'INTEGRAL(X^2,X,0,2)', 'INTEGRAL(sin(X)+X,X,0,2)', 'LIMIT((X^2-1)/(X-1),X,1)', 'LIMIT(sin(X)/X,X,0)', 'LIMIT(X^2/sin(X),X,0)', 'LIMIT((3X^2+1)/(X^2-5),X,ᴇ99)', 'LIMIT(1/X,X,0)', 'LIMIT(sin(X)/X^2,X,0)', 'LIMIT((X^3+1)/(X+1),X,ᴇ99)', 'LIMIT(1/X,X,0,1)', 'DOMINANTTERM(sin(X)/X^2,X)', 'DOMINANTTERM(X/(X^2+X),X,ᴇ99)', 'TANGENTLINE(X^2,X,1)', 'TANGENTLINE(ln(X),X,~1)', 'NORMALLINE(X^2,X,0)', 'NORMALLINE(X^2,X,1)', 'CENTRALDIFF(X^3,X,H)', 'CENTRALDIFF(1/X,X,H)', 'TAYLOR(sin(X),X,5)', 'TAYLOR(ln(X),X,3,1)', 'SERIES(1/sin(X),X,3)', 'SERIES(e^(X)/X,X,2)', 'SERIES(1/X,X,3,1)', 'IMPDIF(X^3+Y^3=6XY,X,Y)', 'IMPDIF(X^2=1,X,Y)', 'SUM(X,X,3,1)', 'SUM(X,X,1,1000)', 'SUM(1/X,X,0,3)', 'SUM(e^(X),X,1,N)', 'PRODUCT(X,X,4,1)', 'PRODUCT(X,X,1,5)', 'FMIN(X^4-4X^2+1,X)', 'FMIN(X^3,X)', 'FMAX(1/(X^2+1),X)', 'ARCLEN(X^2,X,0,1)', 'ARCLEN(2X√X)/3,X,0,3)', 'ARCLEN(X^3,X,0,1)', 'LIMIT((√X+4)-2)/X,X,0)', 'LIMIT(X*sin(1/X),X,0)', 'LIMIT(abs(X)/X,X,0)', 'LIMIT(X^X,X,0,1)', 'LIMIT((1+1/X)^X,X,ᴇ99)', 'LIMIT(X^2*e^(~X),X,ᴇ99)', 'SUM(5(0.9)^K,K,0,ᴇ99)', 'SUM(2^K,K,0,N)', 'SUM(1/(K(K+1)),K,1,ᴇ99)', 'SUM(1/K^2,K,2,ᴇ99)']
@@ -579,7 +617,7 @@ def main():
         check(a == ans and st == want and not fl, '%s -> %s, %d steps' % (e, ans, len(want)))
         check(c.plain(e) == ans, '%s: the same answer without steps(' % e)
         check(c.logans == ans, '%s: the log ends with the answer' % e)
-        check(st[-1][2].split('=', 1)[-1] == ans.split('=', 1)[-1] or st[-1][0] in ('X ln', 'X domain', 'Add the results', 'Quotient rule', 'Set to 0', 'Root', 'Divide by prime', 'No real roots', 'Root fails', 'Top minus bottom', 'Put in', 'Test a number', 'Multiply by the common denominator') or e.startswith('SOLVE({') or e.startswith('DESOLVE') or e.startswith('FACTOR') or e.startswith('INTEGRAL'),
+        check(st[-1][2].split('=', 1)[-1] == ans.split('=', 1)[-1] or st[-1][0] in ('X ln', 'X domain', 'Add the results', 'Quotient rule', 'Set to 0', 'Root', 'Divide by prime', 'No real roots', 'Root fails', 'Root passes', 'Top minus bottom', 'Put in', 'Test a number', 'Multiply by the common denominator') or e.startswith('SOLVE({') or e.startswith('DESOLVE') or e.startswith('FACTOR') or e.startswith('INTEGRAL'),
               '%s: the last step is the answer' % e)
     e = "DESOLVE(Y''+Y'+Y=0,X,Y)"          # 31 columns: past the screen, the answer view shows it whole, with steps( too
     a, st, fl = c.steps(e, 'M')
@@ -598,7 +636,7 @@ def main():
     for e, rules in (('SOLVE(INTEGRAL(X,X,0,2)=X,X)', ['First', 'Swap']), ('DERIV(INTEGRAL(X,X),X)', ['First', 'K pow', 'K keep'])):
         a, st, fl = c.steps(e)
         check(st and [r for r, _, _ in st] == rules and st[0][2] in ('2', 'X²/2') and a == c.plain(e), '%s: a First step for the inner command' % e)
-    for e in ('SOLVE(sin(X)=π/6,X)', 'SOLVE(sin(X)+cos(X)=1,X)', 'SOLVE(sin(X)cos(X)=1/4,X)'):   # out of scope: LIMIT, never SYNTAX
+    for e in ('SOLVE(sin(X)=π/6,X)', 'SOLVE(sin(X)+2cos(X)=1,X)', 'SOLVE(sin(X)cos(X)²=1/4,X)'):  # out of scope: LIMIT, never SYNTAX
         r = c.run(e)
         check(r.startswith('E') and bytes.fromhex(r[1:]).split(b'\0')[0] == b'SYMCE LIMIT', '%s: SYMCE LIMIT, not SYNTAX' % e)
     for e, ans in (('SOLVE(2sin(X)^2-sin(X)-1=0,X)', 'X=π/2+2πN or X=7π/6+2πN or X=11π/6+2πN'), ('SOLVE(sin(X)=1/3,X)', 'X=sin⁻¹(1/3)+2πN or X=π-sin⁻¹(1/3)+2πN'),
@@ -657,6 +695,16 @@ def main():
             for x in render(t.lstrip('='), par or '', worst):
                 longest = max(longest, (len(x), x[:40]))
                 check(len(x) <= 148, 'rule %d text fits the 149-char step buffer (%d, %s)' % (r, len(x), x[:40]) if len(x) > 148 else 'rule %d fits' % r)
+    # the enum, R[] and RULES go by position: a rule added to one only shifts every text after it
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'symce', 'src')
+    menu, eng = open(os.path.join(src, 'menu.c')).read(), open(os.path.join(src, 'engine.c')).read()
+    texts = menu[menu.index('static const char R[] ='):menu.index('/* end stepscalc */;')]
+    enum = eng[:eng.index('/* end stepscalc */ };')]
+    enum = re.sub(r'/\*.*?\*/', '', enum[enum.rindex('enum {'):], flags=re.S)
+    counts = len(re.findall(r'\bSR_\w+', enum)), len(re.findall(r'\\0(?![0-7])', texts)), len(RULES)
+    if len(set(counts)) != 1:
+        fails += 1
+        print('FAIL rules: enum %d, R[] %d, RULES %d' % counts)
     print('longest rendered step text: %d chars (%s), %d real parameters measured' % (longest[0], longest[1], len(SEEN)))
     print('ALL PASS' if not fails else '%d FAILED' % fails)
     return fails

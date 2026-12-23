@@ -12,7 +12,7 @@ Build: `make -C symce` gives `symce/bin/SYMCE.8xp` (the installer) and
 ## Install (once)
 
 1. **Send `symce/bin/SYMCE.8xp` and every `symce/bin/SYMCE#.8xv`** (as many
-   as the build made; **send them to the Archive**, at about 300 KB the
+   as the build made; **send them to the Archive**, at about 375 KB the
    appvars no longer fit in RAM together), then run `prgmSYMCE` through
    AsmHook (OS 5.8.4 blocks `Asm(`; AsmHook is one way back in). No reset needed first; the installer replaces the old
    hook and deletes v15's leftover appvars (`SYMCEHK`, `SYMCEPV`).
@@ -35,9 +35,8 @@ Build: `make -C symce` gives `symce/bin/SYMCE.8xp` (the installer) and
      (that is the pause); there is still no room for the app. Free some
      archive (2nd mem 2) and run it again. The appvars are compressed to
      about 46 % of the app, so installing needs about the app, plus 46 % of
-     it for the appvars, plus 128 KB spare: roughly 1.1 MB free archive for
-     today's 660 KB app (it used to be about 1.3 MB: the appvars took as
-     much as the app).
+     it for the appvars, plus 128 KB spare: roughly 1.3 MB free archive for
+     today's 823 KB app.
    - *"SymCE was built for OS 5.8.4 and does not know this one. Nothing was
      written."* Check the OS version (`2nd mem 1`). SymCE calls two
      undocumented OS routines and refuses to arm on any OS it has not checked.
@@ -127,6 +126,10 @@ Build: `make -C symce` gives `symce/bin/SYMCE.8xp` (the installer) and
      sent, so it survives one). It needs free RAM about the size of the program
      (a few KB) and says so if there is not enough, or if `prgmSYMCE` is
      missing or is not the installer. Any key returns to the settings.
+   - `6` switches **Trace snap** (on by default): TRACE in SymCE's grapher
+     stops on a zero, intercept, intersection, minimum or maximum it passes.
+   - `7` switches **Paren colors** (on by default): matching parentheses in
+     the entry line share a color.
    The screen is redrawn after every press, in the font just chosen.
 4. **Upgrading** = send the new files and run the new `prgmSYMCE`. It deletes
    the SymCE app that is there and writes the new one. A RAM clear does *not*
@@ -209,7 +212,7 @@ any other, so you always see which words are commands. (TI's own lowercase names
 `sin(` or `abs(`, and `Done`, turn blue too. Blue is drawn only on the home screen, not in
 a menu, and the OS draws old text black again when a TI menu or MODE closes over it; what
 you type next is blue.)
-The same ten items are an **Algebra tab in 2nd MATH**, after TEST, LOGIC and
+The same items are an **Algebra tab in 2nd MATH**, after TEST, LOGIC and
 CONDITIONS (LEFT three times from TEST; its title there is `Alg`, since the full
 word does not fit): a command types, a `►` item opens the popup at that
 submenu. The tab works inside MathPrint boxes too.
@@ -218,10 +221,24 @@ submenu. The tab works inside MathPrint boxes too.
 opens a SymCE CATALOG HELP screen: the command, its syntax (optional arguments
 in brackets), a one-line description and an example. ENTER pastes the command
 as if you had picked it; CLEAR or ALPHA goes back to the menu on the same item;
-2nd QUIT goes home. On a `►` submenu item `+` does nothing. TI's own menus keep
-TI's `+` help. The same `+` works in the ALPHA+DOWN popup, on every command, in its
+2nd QUIT goes home. TI's own menus keep TI's `+` help. The same `+` works in the ALPHA+DOWN popup, on every command, in its
 submenus too: ENTER pastes, CLEAR or ALPHA returns to the popup on the same item,
 2nd QUIT closes it.
+
+**Formulas menu.** The last item of the Algebra menu, `Formulas ►` (press UP
+at the top to reach it, in the popup or the 2nd MATH tab), lists fifteen topics:
+Algebra Rules, Exponents and Logs, Trig Identities, Unit Circle, Triangles,
+Areas and Volumes, Lines and Conics, Derivatives, Integrals, Sequences and
+Series, Probability, Statistics, Finance, Physics and Chemistry. ENTER or `+` on
+a topic opens its formulas full screen; UP and DOWN scroll, CLEAR or ENTER comes
+back to the list. Nothing is typed.
+
+**Formulas.** Under the help come the formulas that go with the command, drawn as in a book
+(the quadratic formula for SOLVE, the derivative rules for DERIV, Heron's formula for AREA...),
+as many as fit. `+` again opens a page with all of them, UP and DOWN scroll it, and `+` turns
+back to the help. On a `►` submenu item `+` opens that topic's formulas (Trigonometry, Triangle,
+Matrix...); Extract has none, and there `+` does nothing. They are a reference: the calculator
+does not fill them in.
 Then type the rest and ENTER:
 
 ```
@@ -233,7 +250,11 @@ FACTOR(AX+AY+BX+BY)  -> (A+B)(X+Y)
 FACTOR(X²-2)         -> (X-√(2))(X+√(2))
 FACTOR(12)           -> 2²*3
 EXPAND((X+1)³)       -> X³+3X²+3X+1
+EXPAND((2+3i)²)      -> -5+12i
 SOLVE(X+2=4,X)       -> X=2
+SOLVE(3X+2>5 and X<4,X) -> 1<X<4          (and, or: not both in one entry)
+SOLVE(X²=5 and X>0,X)   -> X=√(5)
+SOLVE({X²+Y²=5,XY=2},{X,Y}) -> {X=-2,Y=-1},{X=-1,Y=-2},{X=1,Y=2},{X=2,Y=1}
 SOLVE(Y+4=8,Y)       -> Y=4
 SOLVE(X²=4,X)        -> X=-2 or X=2
 SOLVE(X²=2,X)        -> X=-√(2) or X=√(2)
@@ -242,6 +263,13 @@ SOLVE(X+2Y=3,Y)      -> Y=(3-X)/2
 SOLVE(√(X+1)=X,X)    -> X=(1+√(5))/2       (1-√(5))/2 fails the check, so it is dropped
 SOLVE(abs(X-1)=2X,X) -> X=1/3
 SOLVE(√(X)=-3,X)     -> ERROR: NO SOLUTION
+SOLVE(abs(X-1)=abs(X+2),X) -> X=-1/2
+SOLVE(√(X+5)-√(X)=1,X)     -> X=4             two roots are the most it takes
+SOLVE(sin(X)=cos(X),X)     -> X=π/4+πN
+SOLVE(sin(2X)=cos(X),X)    -> X=π/6+2πN or X=π/2+πN or X=5π/6+2πN
+SOLVE(sin(X)²+cos(X)=1,X)  -> X=2πN or X=π/2+πN
+SOLVE(tan(X)=2sin(X),X)    -> X=πN or X=π/3+2πN or X=5π/3+2πN
+SOLVE(sin(X)+cos(X)=1,X)   -> X=2πN or X=π/2+2πN
 ```
 
 SOLVE also takes an inequality, with `<` `>` `≤` `≥` `≠` (2nd MATH 2..6) in place of the
@@ -285,6 +313,21 @@ reported. CSOLVE takes `=` only.
 DERIV(X²Y,Y)         -> X²
 DERIV(1/X)           -> -1/X²
 ```
+
+When SOLVE has no exact answer, NSOLVE gives one decimal solution, the first one it
+meets going outward from the guess (from 0 without one):
+
+```
+NSOLVE(X=cos(X),X)          -> X=.7390851332
+NSOLVE(X^5-X-1=0,X)         -> X=1.167303978
+NSOLVE(X²=2,X,-1)           -> X=-1.414213562   the guess picks which one
+NSOLVE(X=500,X,400)         -> X=500            it looks about 100 to each side of the guess
+NSOLVE(X²+1=0,X)            -> SYMCE LIMIT      nothing found is not proof that there is none
+```
+
+It takes `X`, numbers, `π`, `e`, `+ - * / ^ ² ³ ⁻¹`, brackets up to five deep, and `sin(`
+`cos(` `tan(` `tan⁻¹(` `ln(` `log(` `e^(` `√(` `abs(`. Trig needs RADIAN mode. Every digit
+shown has been checked; a root it cannot be sure of gives `SYMCE LIMIT`.
 
 SOLVE and CSOLVE use the values you have stored, as the calculator's own
 solve( does: every letter but the one you solve for is replaced by what it
@@ -367,6 +410,7 @@ PARTFRAC(X³/(X²-1),X)         -> X+1/(2(X-1))+1/(2(X+1))
 PARTFRAC(X/((X-1)(X²+1)),X)   -> 1/(2(X-1))-(X-1)/(2(X²+1))
 PARTFRAC(1/(X²(X+1)),X)       -> -1/X+1/X²+1/(X+1)
 CSOLVE(X²+2X+5=0,X)           -> X=-1-2i or X=-1+2i
+CSOLVE(X^4+1=0,X)             -> X=(-√(2)-√(2)i)/2 or X=(-√(2)+√(2)i)/2 or two more
 CFACTOR(X²+1)                 -> (X-i)(X+i)
 CZEROS(X²+2X+5)               -> {-1-2i,-1+2i}
 LEFT(X²+1=3X)                 -> X²+1               RIGHT(X²+1=3X) -> 3X
@@ -426,7 +470,7 @@ B:Series ►                Taylor Polynomial TAYLOR(, Generalized Series SERIES
 C:Implicit Derivative     IMPDIF(
 D:Numeric Calculations ►  Numerical Derivative nDeriv(, Central Diff Quotient CENTRALDIFF(,
                           Numerical Integral fnInt(, Numerical Function Min fMin(,
-                          Numerical Function Max fMax(
+                          Numerical Function Max fMax(, Numerical Solve NSOLVE(
 E:Differential Equation   DESOLVE(
 ```
 
@@ -448,11 +492,19 @@ nDeriv(X³,X,2)               -> 12                the OS's own, as MATH 8; D 1 
 fnInt(X,X,0,1)               -> 0.5               the OS's own, as MATH 9; D 3 (fMin( fMax( too: D 4, D 5)
 INTEGRAL(Xe^(X),X)           -> Xe^(X)-e^(X)      INTEGRAL(expr,V[,lo,hi]); no +C
 INTEGRAL(1/(X(X+1)),X)       -> ln(abs(X))-ln(abs(X+1))
+INTEGRAL(1/X²,X,1,1ᴇ99)      -> 1                 1ᴇ99 is infinity; one that has no value is SYMCE LIMIT
+INTEGRAL(e^(X)sin(X),X)      -> e^(X)sin(X)/2-e^(X)cos(X)/2
+INTEGRAL(cos(X)e^(sin(X)),X,0,1) -> e^(sin(1))-1
+INTEGRAL(tan⁻¹(X),X)         -> Xtan⁻¹(X)-ln(X²+1)/2
 INTEGRAL(X²,X,0,3)           -> 9                 also INTEGRAL(1/X,X,1,2) -> ln(2), INTEGRAL(sin(X)²,X) -> X/2-sin(2X)/4
+INTEGRAL(√(4-X²),X)          -> X√(4-X²)/2+2sin⁻¹(X/2)       one √ of a quadratic, times or under a polynomial
+INTEGRAL(1/√(X²+1),X)        -> ln(X+√(X²+1))
 LIMIT(sin(X)/X,X,0)          -> 1                 LIMIT(expr,V,point[,dir]): dir 1 from the right, -1 from the left
 LIMIT((2X²+1)/(X²-3),X,1E99) -> 2                 1E99 is +∞ and -1E99 is -∞ (E is 2nd ,); LIMIT(1/X,X,0,1) -> ERROR: +INFINITY
+LIMIT(Xsin(1/X),X,1E99)      -> 1
 SUM(X²,X,1,N)                -> N³/3+N²/2+N/6     SUM(expr,V,lo,hi); SUM(X,X,1,100) -> 5050
 SUM(1/(X(X+1)),X,1,99)       -> 99/100            also SUM(e^(X),X,1,N) -> (e^(N+1)-e)/(e-1)
+SUM(2^X/X!,X,0,ᴇ99)          -> e^(2)             exponential series, A^X/X! or X·A^X/X! with A a number
 PRODUCT((X+1)/X,X,1,99)      -> 100               PRODUCT(expr,V,lo,hi), whole ends only
 FMIN(X^4-2X²,X)              -> X=-1 or X=1       FMIN/FMAX(expr,V[,lo,hi]): where, as the Nspire
 FMAX(X³-3X,X,-3,3)           -> X=3               FMIN(X³,X) -> ERROR: AT -INFINITY
@@ -475,9 +527,8 @@ reference, sympy and KhiCAS, no code copied):
   the same way, by u = aX+b (`INTEGRAL(X√(X+1),X)`).
   A definite integral is F(hi)-F(lo); across a pole it is `ERROR: DOMAIN`
   (`INTEGRAL(1/X,X,-1,1)`), and from a point where ln is infinite it is
-  `SYMCE LIMIT` (`INTEGRAL(ln(X),X,0,1)`: improper). Not done: arctan
-  (`1/(X²+1)` and any quadratic with no rational root), `tan(`, a root of
-  more than aX+b (`√(X²+1)`), `√(X+1)/X`, a function inside another (`e^(X²)`).
+  `SYMCE LIMIT` (`INTEGRAL(ln(X),X,0,1)`: improper). Not done: `√(X+1)/X`
+  and `e^(X²)` alone.
 - **LIMIT**: the value, when the function is defined there; else by the first
   Taylor terms of top and bottom (so `(sin(X)-X)/X³` -> `-1/6`); at 1E99 or
   -1E99 fractions of polynomials only. A pole is `ERROR: +INFINITY`,
@@ -494,7 +545,10 @@ reference, sympy and KhiCAS, no code copied):
   the ends, with lo and hi), all the places that tie joined with `or`. With no
   minimum it is `ERROR: AT -INFINITY` (`AT +INFINITY`, or `AT INFINITY` when
   both sides run off: `FMAX(X²,X)`); a constant is `ALWAYS TRUE`. Not done:
-  f′ with an irrational root (`X^4-X`), sin, e^, ln (`FMIN(X-ln(X),X)`).
+  f′ with an irrational root (`X^4-X`), e^, ln (`FMIN(X-ln(X),X)`).
+  One sine or cosine, c·sin(aX+b)+d, has all its places with N any whole number:
+  `FMAX(sin(X),X)` is `X=π/2+2πN`, `X=90+360N` in DEGREE; with lo and hi the ones
+  between. `sin(X)²` and `X+sin(X)` are `SYMCE LIMIT`.
 - **ARCLEN**: ∫√(1+f′²) when that integral is one of the above: a line, a
   parabola (the answer above), `2X√(X)/3`; else `SYMCE LIMIT` (`X³`,
   `ln(X)`).
@@ -547,7 +601,7 @@ powers of 16 and up on the way (`DERIV(X^20,X)`, `DERIV(tan(X),X,15)`),
 answers past 64 tokens (`TAYLOR(sin(X),X,3,1)`); answers too wide for the row
 are `TOO WIDE` (`CENTRALDIFF(sin(X),X,H)` in Classic; it fits in MathPrint).
 
-In DEGREE the same holds for INTEGRAL, LIMIT, SUM, FMIN/FMAX, ARCLEN, SERIES
+In DEGREE the same holds for INTEGRAL, LIMIT, SUM, ARCLEN, SERIES
 and DOMINANTTERM of sin/cos/tan of the variable (`INTEGRAL(sin(X),X)` is
 `ERROR: MODE`); `INTEGRAL(e^(X),X,0,1)` is `e-1` in both. There is no ∞ key:
 type `1E99` (`E` is 2nd `,`), or `-1E99`, as LIMIT's and DOMINANTTERM's point.
@@ -646,8 +700,8 @@ entry plus one, plus the brackets). `NORM` of a matrix is not done.
 
 A command SymCE can't finish shows its own error screen (`1:Quit` goes back):
 `ERROR: NO SOLUTION` (`SOLVE(X²+1=0,X)`), `ERROR: ALWAYS TRUE` (`SOLVE(X=X,X)`),
-`ERROR: TOO WIDE` (the answer doesn't fit; in Classic it says `TRY MATHPRINT`,
-where `SOLVE(X²+X=1,X)` does fit), `ERROR: SYMCE LIMIT` (past what it can do),
+`ERROR: TOO WIDE` (the answer doesn't fit, in either MODE), `ERROR: SYMCE LIMIT`
+(past what it can do),
 `ERROR: SYNTAX` with `SOLVE(A=B,X)` under it (SOLVE always needs the `=`, from
 `2nd MATH 1`, and a comma then the variable to solve for; LEFT and RIGHT need
 the `=` too), `ERROR: DATA TYPE` (`POLYDEGREE(1/X)`: not a polynomial in V),
@@ -667,7 +721,7 @@ example (the same table `+` help uses). `SYNTAX` and `ARGUMENT` also get
 | `DATA TYPE` | An argument is not a polynomial in V: |
 | `NO SOLUTION` | No real solution. For complex ones use CSOLVE(. (`PARALLEL`: The lines are parallel; `COLLINEAR`: The points are on one line.) |
 | `ALWAYS TRUE` | True for every value. (`SAME LINE`: The lines are the same.) |
-| `TOO WIDE` | The answer is too wide. Try MathPrint (MODE). (already MathPrint: ... for the screen.) |
+| `TOO WIDE` | The answer is too wide for the screen. |
 | `SYMCE LIMIT` | SymCE can't do this one exactly. (`ANS`: Ans can't be a list or equation here.) |
 | `SINGULAR MAT` | The matrix has no inverse: its determinant is 0. |
 | `INVALID DIM` | Needs a square matrix, up to 4x4 (vectors up to 3 long). |
@@ -701,12 +755,38 @@ The home-screen cursor is an **insert** cursor on the entry line.
 
 ---
 
+### Whole numbers: Algebra, then Number
+
+`FACTOR(` takes any whole number you can type exactly (under 10^14), simple
+arithmetic included. The `Number` submenu has the rest, with the calculator's
+own `gcd(` and `lcm(`.
+
+```
+FACTOR(1234567890)   -> 2*3²*5*3607*3803
+FACTOR(12!+1)        -> 13²*2834329
+ISPRIME(2^31-1)      -> 1
+NEXTPRIME(100)       -> 101
+DIVISORS(12)         -> {1,2,3,4,6,12}
+POWMOD(2,100,97)     -> 16
+EXACT(2^100)         -> 1267650600228229401496703205376
+```
+
+`All Digits` types `EXACT(`: every digit of a whole-number expression, up to
+64 (plain `2^100` still gives the TI's own number).
+`DIVISORS(` stops at what one answer can hold (64 tokens). The hardest
+14-digit numbers can take several seconds.
+
 ## TI-BASIC programs
 
 - Write SymCE commands straight into a program: `FACTOR(X²-1)→Str1`, then
   `Disp Str1`, or `Disp FACTOR(X²-1)`. In the program editor, type the command
   name in capitals with ALPHA, then `(`. Programs only: on the home screen use
   the SymCE menus.
+- **Menus in the editor:** `2nd MATH`, then LEFT to `Alg`, `Calc` or `Geo`.
+  Picking a command types its name in capitals and `(` at the cursor, without
+  overwriting anything. `+` help is not shown in the editor (it is inside the
+  popup a `►` item opens), and `Graph Ans` does nothing. `ALPHA`+`DOWN` stays
+  the editor's own page down.
 - The answer is a string: store it in a string such as `Str1`, or show it
   with `Disp`. Very long answers may not fit in a program.
 - Your program is never changed. SymCE runs a hidden copy of it and deletes
@@ -736,8 +816,8 @@ The home-screen cursor is an **insert** cursor on the entry line.
   answer gives DATA TYPE / NOT A NUMBER. A numeric SymCE answer (a fraction, a
   decimal, POLYDEGREE) is also the OS's Ans, so `Ans*2` works. Answers that are
   lists, equations or "or" lists cannot be stored (DATA TYPE).
-- **Graph Ans.** The 11th item of the ALPHA+DOWN Algebra popup (press UP at the
-  top to wrap to it): the last answer, symbolic or numeric, goes into the first
+- **Graph Ans.** The 13th item of the ALPHA+DOWN Algebra popup and of the Algebra tab
+  (press UP twice at the top): the last answer, symbolic or numeric, goes into the first
   empty Y= slot (Y1 when all are in use) and the SymCE grapher opens on it. A
   slot with no tokens counts as empty. A list or equation answer cannot be
   graphed and nothing happens.
@@ -888,8 +968,7 @@ The home-screen cursor is an **insert** cursor on the entry line.
   MathPrint box or with a history line selected); the 2nd MATH tab works
   anywhere on the home screen. On a screen of more than a few colours (not
   seen on the home screen) the popup does not open: it has no room to keep
-  the pixels under it. The tab is home screen only: in the program
-  editor 2nd MATH is stock. The menu always reopens on TEST.
+  the pixels under it. The tabs are also in the TI-BASIC program editor. The menu always reopens on TEST.
 - Roots: one root of X per term (`√(X)√(X+1)` and a root under a root,
   `√(√(2)-X)`, are left to the OS). SOLVE takes one root or `abs(` of X
   (`√(X)+√(X+1)=3` is `SYMCE LIMIT`), and an equation true for a whole range

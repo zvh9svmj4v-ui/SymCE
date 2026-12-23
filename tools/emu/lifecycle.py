@@ -26,7 +26,7 @@ from e2e import PROLOGUE, FILES, LAUNCH, armed_in_flash, MENU_SKIP, MEM_SKIP
 SETTINGS = "apps " + "down " * (16 - MENU_SKIP) + "enter . . "       # the settings screen, waiting for a key
 OPEN_APP = SETTINGS + "clear . "
 WAIT = ". " * (4 + int(os.environ.get("SYMCE_WAIT_EXTRA", 3)))    # packed parts: the install unpacks them (7 s, was 4.5 s); a 1 MB one takes longer
-RELOC_MS = int(os.environ.get("SYMCE_RELOC_MS", 8000))   # the OS redoes the relocations of a moved app: 1.6 MB takes far longer than 8 s
+RELOC_MS = int(os.environ.get("SYMCE_RELOC_MS", 20000))   # the OS redoes the relocations of a moved app: 1.6 MB takes far longer than 8 s
 RUN5 = SETTINGS + "5 " + WAIT                        # prgmSYMCE from the app, waiting on its last screen
 # 2nd mem, Mem Mgmt/Del, 7:Prgm, SYMCE (3 above the last, TITOL), del, 2:Yes.
 DELETE_PRGM = "2nd + 2 " + "down " * 6 + "enter . . " + "down " * 45 + "up up up del . . 2 . . 2nd mode . clear . "

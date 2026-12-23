@@ -791,10 +791,12 @@ osInvalidStr:
 
 installedStr:
     db "SymCE app installed.", 0
-    db " ", 0
     db "SymCE is ON:", 0
     db "2X+2X ENTER shows 4X.", 0
     db " ", 0
+    db "ALPHA then DOWN: menus.", 0
+    db "+ on a command: help.", 0
+    db "APPS > SymCE: settings.", 0
     db "After a RAM clear, open", 0
     db "SymCE from APPS, press 1.", 0
     db 0

@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
 """The shipped engine, run on the real ROM, against its host build.
 
-    python3 engine_device.py [N] [SEED] [only=A-B] [ph=MS]
+    python3 engine_device.py [alg|int|ls|side|ds] [N] [SEED] [only=A-B] [ph=MS]
 
-only=A-B runs just those vectors (global indices) as one program; ph=MS waits that
+The whole engine and its vectors no longer fit the calculator's RAM, so it runs as
+the builds in SPLITS, all but `ds` (too big) unless some are named. only=A-B (with one split
+named) runs just those of its vectors as one program; ph=MS waits that
 many ms before launching it. The calculator's interrupts land at a different place in
 the engine for each phase, so the regression for the symce_umul interrupt race is
-`only=764-927 ph=0` (also ph=1,2,3): it hung the program in vector 925 until umul
+`only=764-927 ph=0` (also ph=1,2,3) of the then unsplit set: it hung the program in vector 925 until umul
 stopped keeping its carry byte below SP.
 
 engine_check.py proves engine.c on the host. The calculator runs a different
 compile of it -- ez80-clang, 24-bit int, libcrt's 32-bit helpers -- so this
-links THAT compile (symce/obj/engine/engine.s, byte for byte what the app
-carries) into engtest/, runs it over N entries on the real OS, and requires
+links THAT compile (the app's own clang line, plus the split's -D flags) into engtest/, runs it over N entries on the real OS, and requires
 the exact bytes the host build gives for every one, refusals included.
 
-Needs `make` in symce first (for engine.s) and the ROM, like the other tests.
+Needs the ROM, like the other tests.
 """
-import glob, os, random, subprocess, sys
+import glob, os, random, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -26,6 +27,7 @@ import screen
 from engine_check import structured, tree, render, ti_real, ALPHABET, MAXLEN, cn, CMDNAMES
 import re
 from fractions import Fraction
+import ez80sim
 from ez80sim import engine, Err
 
 TOK = {'+': [0x70], '-': [0x71], '*': [0x82], '/': [0x83], '^': [0xF0],
@@ -156,17 +158,25 @@ EDGE = ["999999X+1", "999999X^7-999999X^6", "(999X+1)(999X-1)", "(707X+707)^2",
         "LIMIT((√(X+1)-2)/(X-3),X,3)", "INTEGRAL(√(3-2X),X,0,1)", "INTEGRAL(1/√(X+1)+X,X)",
         "INTEGRAL(X√(X+1),X)", "SOLVE(√(X+1)=X,X)", "SOLVE(√(X)=~3,X)", "SOLVE(abs(X-1)=2X,X)",
         "SOLVE(abs(X²-4)=5,X)", "SOLVE(√(X²)=X,X)", "DISTANCE((X,0),(1,0))"]
-# DESOLVE is 20 KB of the engine: `engine_device.py ds` runs these on the whole engine, the
-# default run on one built with -DNODESOLVE (the program must fit 150 KB of RAM with its vectors).
+# DESOLVE calls INTEGRAL, and with it the program is 181 KB: `ds` does not fit the RAM and runs
+# only when named (to see its size). desolve.py tests DESOLVE on the calculator, through the app.
 DESOLVES = ["DESOLVE(Y'=2Y and Y(0)=3,X,Y)", "DESOLVE(Y'=X/Y and Y(0)=2,X,Y)", "DESOLVE(Y'+Y=sin(X) and Y(0)=1,X,Y)", "DESOLVE(Y''+2Y'+5Y=0 and Y(0)=1 and Y'(0)=0,X,Y)", "DESOLVE(Y''+3Y'+2Y=X²+e^(X)+sin(X),X,Y)", "DESOLVE(Y''-Y=Xe^(X),X,Y)"]
 DEGREE = ["TOEXP(sin(X))", "TEXPAND(sin(3θ))", "TOLN(log(X))",    # MODE DEGREE, once each
           "DERIV(sin(X))", "DERIV(e^(X))", "CENTRALDIFF(cos(X),X,1)", "INTEGRAL(sin(X),X)"]
 SIDE = ['PARTFRAC', 'DISTANCE', 'SLOPE', 'PARALLEL', 'PERPENDICULAR', 'INTERSECT', 'REFLECT', 'MIDPOINT', 'LINE', 'PERPBISECTOR',
         'PARTITION', 'AREA', 'PERIMETER', 'CENTROID', 'CIRCUMCENTER', 'ORTHOCENTER', 'INCENTER', 'HYPOT', 'LEG', 'CIRCLE', 'ROTATE',
-        'DILATE', 'MDET', 'MINV', 'MRREF', 'MTRANS', 'DOTP', 'CROSSP', 'NORM']     # `engine_device.py side` runs these
-LS = ['LIMIT', 'SUM', 'PRODUCT', 'DOMINANTTERM']     # `engine_device.py ls` runs these (the default build has -DNOLS)
+        'DILATE', 'MDET', 'MINV', 'MRREF', 'MTRANS', 'DOTP', 'CROSSP', 'NORM']     # the `side` build runs these
+LS = ['LIMIT', 'SUM', 'PRODUCT', 'DOMINANTTERM', 'FMIN', 'FMAX', 'ARCLEN']     # the `ls` build runs these
+CALC = ['DERIV', 'DERIVAT', 'TANGENTLINE', 'NORMALLINE', 'CENTRALDIFF', 'TAYLOR', 'IMPDIF', 'INTEGRAL', 'SERIES']    # an entry with one of these is tried on `int` first
+# name: the engine.c flags of its build, host reference and calculator alike (see engine.c, NOSIDE)
+SPLITS = {'alg': '-DNODESOLVE -DNOSIDE -DNOCALC',
+          'int': '-DNODESOLVE -DNOSIDE -DNOLS -DNOALG',
+          'ls': '-DNODESOLVE -DNOSIDE -DNOINT -DNOALG',
+          'side': '-DNODESOLVE -DNOCALC -DNOALG',
+          'ds': '-DNOSIDE -DNOLS -DNOALG'}
+LIMIT = 150000                        # program bytes: 147 KB ran, 157 KB never started
 def inls(t):
-    """t is LIMIT, SUM, PRODUCT or DOMINANTTERM, or steps( of one"""
+    """t starts with one of LS, or is steps( of one"""
     st = cn('STEPS') + b'\x10'
     t = t[len(st):] if t.startswith(st) else t
     return any(t.startswith(cn(c)) for c in LS)
@@ -249,42 +259,75 @@ def cases(n, seed):
     return out
 
 
-def main():
-    ds = 'ds' in sys.argv
-    side = 'side' in sys.argv
-    ls = 'ls' in sys.argv
-    opt = dict(a.split('=') for a in sys.argv if '=' in a)
-    argv = [a for a in sys.argv if a not in ('ds', 'side', 'ls') and '=' not in a]
-    if not ds and not side and not ls:     # the host reference of the default build leaves the same menus out (see engine.c, NOSIDE)
-        ref = os.path.join(HERE, 'engtest', 'engine_cli_noside')
-        subprocess.run(['cc', '-O2', '-DNOSIDE', '-DNOLS', '-o', ref, os.path.join(ROOT, 'tools/engine_cli.c')], check=True, capture_output=True)
-        import ez80sim
-        ez80sim.ENGINE_CLI = ref
-    n = int(argv[1]) if len(argv) > 1 else 960
-    seed = int(argv[2]) if len(argv) > 2 else 20260926
+def host(name, flags):
+    """Make engine() the host build of engine.c with these flags."""
+    ref = os.path.join(HERE, 'engtest', 'engine_cli_' + name)
+    if not os.path.exists(ref) or name not in host.built:
+        subprocess.run(['cc', '-O2'] + flags.split() + ['-o', ref, os.path.join(ROOT, 'tools/engine_cli.c')],
+                       check=True, capture_output=True)
+        host.built.add(name)
+    if ez80sim._cli:
+        ez80sim._cli.stdin.close()
+        ez80sim._cli.wait()
+    ez80sim.ENGINE_CLI, ez80sim._cli = ref, None
+host.built = set()
+
+
+def vectors(n, seed):
+    """{split: [(entry, Ans, mode, the host's answer)]}. Every vector of the four old sets goes to
+    one build whose host reference still gives the old set's answer for it, so a command a build
+    leaves out cannot pass as SYMCE LIMIT on both sides."""
     # The edge cases in every mode the hook passes: Classic, MathPrint (wider
     # answers fit), and each with MODE ANSWERS: DEC; the rest take turns.
     modes = (0, 0x20, 0x01, 0x21)
     edge = len(EDGE) + len(EDGE_ANS)
-    if ds:
-        vecs = [(tok(t), last(b''), m, engine(tok(t), last(b''), m)) for t in DESOLVES for m in modes]
-    else:
-        vecs = [(t, p, m, engine(t, p, m)) for i, (t, p) in enumerate(cases(n, seed))
+    def old():
+        return [(t, p, m) for i, (t, p) in enumerate(cases(n, seed))
                 for m in (modes if i < edge else (modes[i % 4],))]
-        if ls:                  # LIMIT, SUM, PRODUCT, DOMINANTTERM: the build with INTEGRAL left out
-            vecs = [v for v in vecs if inls(v[0])]
-        elif side:              # the Geometry and Matrix menus and PARTFRAC: the build with the Calculus menu left out
-            vecs = [v for v in vecs if any(v[0].startswith(cn(c)) for c in SIDE) and not v[0].startswith(cn('NORMALLINE'))]     # NORM matches NORMALLINE, which needs DERIV
-        else:
-            vecs = [v for v in vecs if not inls(v[0])]
-            vecs += [(tok(t), last(b''), 0x04, engine(tok(t), last(b''), 0x04)) for t in DEGREE]
+    def answers(vecs):
+        return [(t, p, m, engine(t, p, m)) for t, p, m in vecs]
+    host('noside', '-DNOSIDE -DNOLS')      # what the main set was generated and answered with
+    main_ = answers([v for v in old() if not inls(v[0])] + [(tok(t), last(b''), 0x04) for t in DEGREE])
+    host('full', '')
+    full = old()
+    sets = [('main', main_, None),
+            ('ls', answers([v for v in full if inls(v[0])]), ['ls']),
+            # NORM matches NORMALLINE, which needs DERIV
+            ('side', answers([v for v in full if any(v[0].startswith(cn(c)) for c in SIDE)
+                              and not v[0].startswith(cn('NORMALLINE'))]), ['side']),
+            ('ds', answers([(tok(t), last(b''), m) for t in DESOLVES for m in modes]), ['ds'])]
+    refs = {}
+    for name, flags in SPLITS.items():
+        host(name, flags)
+        refs[name] = {(t, p, m): engine(t, p, m) for _, vecs, to in sets
+                      for t, p, m, _ in vecs if name in (to or ('alg', 'int'))}
+    out = {name: [] for name in SPLITS}
+    for label, vecs, to in sets:
+        ran = 0
+        for t, p, m, a in vecs:
+            order = to or (['int', 'alg'] if any(cn(c) + b'\x10' in t for c in CALC) else ['alg', 'int'])
+            for name in order:
+                b = refs[name][t, p, m]
+                if b == a and isinstance(b, Err) == isinstance(a, Err):
+                    out[name].append((t, p, m, a))
+                    ran += 1
+                    break
+            else:
+                sys.exit("no build gives the old answer: entry %s mode %02x, old %s, %s"
+                         % (t.hex(), m, a.hex() or 'refuse',
+                            ', '.join('%s %s' % (k, refs[k][t, p, m].hex() or 'refuse') for k in order)))
+        assert ran == len(vecs)
+        print("%s set: all %d vectors have a build" % (label, len(vecs)))
+    return out
+
+
+def run(split, vecs, opt):
     # an error screen: FF, then the message's length and bytes
     enc = [p + bytes([m, len(t)]) + t
            + (bytes([0xFF, len(a)]) if isinstance(a, Err) else bytes([len(a)])) + a
            for t, p, m, a in vecs]
-    # The engine and its vectors are one program, run from free RAM: 147 KB
-    # ran, 157 KB never started (the engine is 107 KB). So the vectors go in
-    # parts of under PART bytes, one program each.
+    # The engine and its vectors are one program, run from free RAM, so the
+    # vectors go in parts of under PART bytes, one program each.
     parts, size = [[]], 0
     for i, e in enumerate(enc):
         if size + len(e) >= PART:
@@ -296,21 +339,21 @@ def main():
     thrown = sum(1 for *_, a in vecs if isinstance(a, Err))
     with_ans = sum(1 for _, p, _, a in vecs if p[0] and a)
     wide = sum(1 for *_, a in vecs if len(a) > 26)
-    print("%d vectors (%d answered by the host build, %d of them through Ans, %d past 26 tokens, "
-          "%d error screens), %d bytes in %d parts" % (len(vecs), answered, with_ans, wide, thrown,
-                                                       sum(map(len, enc)), len(parts)))
+    print("== %s: %d vectors (%d answered by the host build, %d of them through Ans, %d past 26 tokens, "
+          "%d error screens), %d bytes in %d parts" % (split, len(vecs), answered, with_ans, wide, thrown,
+                                                       sum(map(len, enc)), len(parts)), flush=True)
     env = dict(os.environ, PATH=os.path.expanduser('~/CEdev/bin') + os.pathsep + os.environ['PATH'])
-    es = '../../../symce/obj/engine/engine.s'      # relative to engtest/, as its makefile wants
-    if not ds:                                  # the same compile, DESOLVE left out, and one of the two menu groups
-        mk = subprocess.run(['make', '-C', os.path.join(ROOT, 'symce'), '-n', '-W', 'src/engine.c', 'obj/engine.inc'],
-                            capture_output=True, text=True).stdout
-        cl = next(l for l in mk.split('\n') if 'ez80-clang' in l and 'engine.s' in l)
-        es = 'engine_side.s' if side else 'engine_ls.s' if ls else 'engine_nods.s'
-        subprocess.run(cl.replace('obj/engine/engine.s', os.path.join(HERE, 'engtest', es))
-                       .replace('-Oz', '-Oz -DNODESOLVE -DNOSTEPSX ' + ('-DNOCALC' if side else '-DNOSIDE -DNOINT' if ls else '-DNOSIDE -DNOLS'), 1)
-                       .replace('src/engine.c', os.path.join(ROOT, 'symce/src/engine.c')), shell=True, check=True, cwd=os.path.join(ROOT, 'symce'))
+    mk = subprocess.run(['make', '-C', os.path.join(ROOT, 'symce'), '-n', '-W', 'src/engine.c', 'obj/engine.inc'],
+                        capture_output=True, text=True).stdout
+    cl = next(l for l in mk.split('\n') if 'ez80-clang' in l and 'engine.s' in l)
+    es = 'engine_%s.s' % split              # relative to engtest/, as its makefile wants
+    subprocess.run(cl.replace('obj/engine/engine.s', os.path.join(HERE, 'engtest', es))
+                   .replace('-Oz', '-Oz -DNOSTEPSX ' + SPLITS[split], 1)
+                   .replace('src/engine.c', os.path.join(ROOT, 'symce/src/engine.c')), shell=True, check=True, cwd=os.path.join(ROOT, 'symce'))
     env['ENGINE_S'] = es
-    deep = 0
+    for d in ('bin', 'obj'):                # or a bigger split's extra appvars stay behind
+        shutil.rmtree(os.path.join(HERE, 'engtest', d), ignore_errors=True)
+    deep = biggest = 0
     if 'only' in opt:
         a, b = map(int, opt['only'].split('-'))
         parts = [list(range(a, b + 1))]
@@ -326,11 +369,16 @@ def main():
                            capture_output=True, text=True)
         if b.returncode:
             sys.exit(b.stdout[-2000:] + b.stderr[-2000:])
+        files = tuple(sorted(glob.glob(os.path.join(HERE, "engtest/bin/ENGTEST.8xp*"))))
+        size = sum(map(os.path.getsize, files))
+        if size > LIMIT:
+            sys.exit("%s: ENGTEST is %d bytes, over %d: the calculator will not start it. "
+                     "Leave more out of this build (SPLITS)." % (split, size, LIMIT))
+        biggest = max(biggest, size)
         # Each '.' is 2s of emulated time; the report says how far it got if short.
         r = screen.read([("report", 0xD0EE40, 46)],
                         keys="apps down enter . clear . " + ("w%s " % opt['ph'] if 'ph' in opt else "") + "L" + " ." * 150,
-                        files=tuple(sorted(glob.glob(os.path.join(HERE, "engtest/bin/ENGTEST.8xp*")))),
-                        launch="ENGTEST", lead=False)["report"]
+                        files=files, launch="ENGTEST", lead=False)["report"]
         magic, ran = r[:4], int.from_bytes(r[4:7], 'little')
         bad, first = int.from_bytes(r[7:10], 'little'), int.from_bytes(r[10:13], 'little')
         if magic != b'DONE':
@@ -345,10 +393,34 @@ def main():
         if int.from_bytes(r[40:43], 'little') > deep:
             deep, at = int.from_bytes(r[40:43], 'little'), vecs[part[int.from_bytes(r[43:46], 'little')]][0]
     # ENGTEST paints from 3,900 bytes below its frame: all of it gone may be an overflow
+    print("program: at most %d bytes" % biggest)
     print("stack: at most %d bytes below the caller's frame%s, for %s"
           % (deep, ' (ALL, so maybe more)' if deep >= 3900 else '', at.hex()))
-    print("ALL MATCH: the calculator's engine gives the host's bytes for every entry")
-    return 0
+    print("ALL MATCH: the calculator's engine gives the host's bytes for every entry", flush=True)
+
+
+def main():
+    opt = dict(a.split('=') for a in sys.argv[1:] if '=' in a)
+    argv = [a for a in sys.argv[1:] if a not in SPLITS and '=' not in a]
+    splits = [s for s in SPLITS if s in sys.argv[1:]] or [s for s in SPLITS if s != 'ds']
+    if 'only' in opt and len(splits) != 1:
+        sys.exit("only= needs one split named")
+    n = int(argv[0]) if argv else 960
+    seed = int(argv[1]) if len(argv) > 1 else 20260926
+    vecs = vectors(n, seed)
+    print(', '.join('%s %d' % (s, len(v)) for s, v in vecs.items()), flush=True)
+    if 'ds' not in sys.argv[1:] and splits == [s for s in SPLITS if s != 'ds']:
+        print("NOT RUN: ds, %d DESOLVE vectors, too big for the calculator's RAM" % len(vecs['ds']))
+    failed = []
+    for s in splits:
+        try:
+            run(s, vecs[s], opt)
+        except SystemExit as e:
+            print("%s FAILED: %s" % (s, e), flush=True)
+            failed.append(s)
+    if failed:
+        print("FAILED: " + ' '.join(failed))
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

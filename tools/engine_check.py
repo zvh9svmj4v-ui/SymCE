@@ -37,7 +37,7 @@ whose answer would have fit are counted, with a few shown, because each one
 is a limit (term count, nesting, an intermediate over 999999) and should be
 one on purpose.
 """
-import random, re, subprocess, sys, os
+import math, random, re, subprocess, sys, os
 from fractions import Fraction
 from math import gcd, lcm
 import sympy
@@ -760,6 +760,19 @@ def commands(rnd, n, ask, eng, report):
             got[name] = got.get(name, 0) + 1
         return c, o
 
+    # NSOLVE and a wide NROOTS: fixed answers, checked by mpmath when written
+    for q, want in (('NSOLVE(X=cos(X),X)', b'X=.7390851332'), ('NSOLVE(X^5-X-1=0,X)', b'X=1.167303978'),
+                    ('NSOLVE(e^(X)=3X,X,2)', b'X=1.512134552'), ('NSOLVE(X²=2,X,1)', b'X=1.414213562'),
+                    ('NSOLVE(1/X=0,X)', 'SYMCE LIMIT'), ('NSOLVE(X/abs(X)=0,X,1)', 'SYMCE LIMIT'),
+                    ('NSOLVE((X²-1)/(X-1)=2,X)', 'SYMCE LIMIT'), ('NSOLVE(X²=~1,X)', 'SYMCE LIMIT'),
+                    ('NROOTS(X^5-X-1)', b'{1.167,~.7649-.3525i,~.7649+.3525i,.1812-1.084i,.1812+1.084i}')):
+        o = ask(eng, ti(q), b'', 0)
+        if isinstance(o, bytes):
+            o = o.replace(b'\x2b', b',').replace(b'\x3a', b'.').replace(b'\x6a', b'=').replace(b'\xb0', b'~').replace(b'\x71', b'-').replace(b'\x70', b'+')
+            o = o.replace(b'\x08', b'{').replace(b'\x09', b'}').replace(b'\xd7', b'i')
+        if o != want:
+            report('NSOLVE', ti(q), o if isinstance(o, bytes) else str(o).encode(), str(want).encode())
+
     def differs(o, t, mp):
         """o is not the answer SymCE gives the plain expression t (wide plain answers are left to the OS: PASS)"""
         a = ask(eng, t, b'', mp)
@@ -1024,7 +1037,7 @@ SIN, COS, TAN, LN, LOG, EXP, EXT, BB, ABS = 0xC2, 0xC4, 0xC6, 0xBE, 0xC0, 0xBF, 
 LCOS = bytes([BB, 0xB2, BB, 0xBF, BB, 0xC3, LP])      # an answer's cos(: the letters c o s
 E_ = bytes([BB, 0x31])
 # readable text <-> tokens, for the exact cases and for reports
-FIN = [('asin(', b'\xc3'), ('acos(', b'\xc5'), ('atan(', b'\xc7'), ('π', b'\xac'), ('logBASE(', b'\xef\x34'), ('sin(', b'\xc2'), ('cos(', b'\xc4'), ('tan(', b'\xc6'),
+FIN = [('ⅈ', b'\x2c'), ('asin(', b'\xc3'), ('acos(', b'\xc5'), ('atan(', b'\xc7'), ('π', b'\xac'), ('logBASE(', b'\xef\x34'), ('sin(', b'\xc2'), ('cos(', b'\xc4'), ('tan(', b'\xc6'),
        ('ln(', b'\xbe'), ('log(', b'\xc0'), ('e^(', b'\xbf'), ('e', E_), ('(', b'\x10'), (')', b'\x11'),
        (',', b'\x2b'), ('²', b'\x0d'), ('³', b'\x0f'), ('^', b'\xf0'), ('-', b'\x71'), ('~', b'\xb0'),
        ('+', b'\x70'), ('*', b'\x82'), ('/', b'\x83'), ('θ', b'\x5b'), ('√(', b'\xbc'), ('=', b'\x6a'),
@@ -1641,7 +1654,21 @@ def calculus(rnd, n, eng, report):
             ('DERIVAT(e^(X),X,1)', '', 'e'),
             ('DERIVAT(√(X),X,4)', '', '1/4'),
             ('DERIVAT(1/X,X,0)', '', 'DOMAIN'),
+            ('DERIVAT(sin(X)X²+X³ln(X),X,0)', '', 'DOMAIN'),       # 0ln(0) once sin's slot is let go
             ('DERIVAT(X²,X,X)', '', 'ARGUMENT'),
+            ('DERIVAT(tan(X),X,π/2)', '', 'SYMCE LIMIT'),
+            ('LIMIT(tan(X),X,π/2,~1)', '', '+INFINITY'),
+            ('LIMIT(√(X)sin(1/X),X,~1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('LIMIT(√(X)(e^(1/X)-1),X,~1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('LIMIT(X√(X-1),X,0)', '', 'SYMCE LIMIT'),
+            ('LIMIT(Xsin(1/X),X,1ᴇ99)', '', '1'),
+            ('LIMIT(X(e^(1/X)-1),X,1ᴇ99)', '', '1'),
+            ('LIMIT(X²(1-cos(1/X)),X,1ᴇ99)', '', '1/2'),
+            ('LIMIT(Xsin(1/X)+X,X,1ᴇ99)', '', '+INFINITY'),
+            ('LIMIT(X³(sin(1/X)-1/X),X,~1ᴇ99)', '', '-1/6'),
+            ('LIMIT((1+sin(1/X))^X,X,1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('LIMIT(sin(X)e^(1/X),X,0,1)', '', 'SYMCE LIMIT'),
+            ('LIMIT(cos(X)ln(X),X,0,1)', '', '-INFINITY'),
             ('TANGENTLINE(X²,X,1)', '', '2X-1'),
             ('TANGENTLINE(e^(X),X,0)', '', 'X+1'),
             ('TANGENTLINE(ln(X),X,~1)', '', 'DOMAIN'),
@@ -1661,6 +1688,8 @@ def calculus(rnd, n, eng, report):
             ('CENTRALDIFF(1/X,X,H)', '', '1/(H²-X²)'),
             ('INTEGRAL(X,X)', '', 'X²/2'),
             ('INTEGRAL(1/X,X)', '', 'ln(abs(X))'),
+            ('INTEGRAL(ln(abs(X)),X)', '', 'Xln(abs(X))-X'), ('INTEGRAL(Xln(abs(3X)),X)', '', 'X²ln(abs(3X))/2-X²/4'),
+            ('DERIV(Xln(abs(X)),X)', '', 'ln(abs(X))+1'),
             ('INTEGRAL(Xsin(X),X)', '', 'sin(X)-Xcos(X)'),
             ('INTEGRAL(ln(X),X)', '', 'Xln(X)-X'),
             ('INTEGRAL(sin(X)²,X)', '', 'X/2-sin(2X)/4'),
@@ -1675,6 +1704,35 @@ def calculus(rnd, n, eng, report):
             ('INTEGRAL(X²e^(2X),X)', 'M', 'X²e^(2X)/2-Xe^(2X)/2+e^(2X)/4'),
             ('INTEGRAL(1/(X²-1),X)', 'M', 'ln(abs(X-1))/2-ln(abs(X+1))/2'),
             ('INTEGRAL(1/(X(X+1)²),X)', 'M', 'ln(abs(X))-ln(abs(X+1))+1/(X+1)'),
+            ('INTEGRAL(1/cos(X)²,X)', '', 'tan(X)'),
+            ('INTEGRAL(tan(X)²,X)', '', 'tan(X)-X'),
+            ('INTEGRAL(2X/(X²+1)²,X)', '', '-1/(X²+1)'),
+            ('INTEGRAL(X/(X^4+1),X)', '', 'atan(X²)/2'),
+            ('INTEGRAL(tan(X),X,0,1)', '', '-ln(cos(1))'),
+            ('INTEGRAL(tan(X),X,0,2)', '', 'SYMCE LIMIT'),
+            ('INTEGRAL(cos(X)e^(sin(X)),X,0,1)', '', 'e^(sin(1))-1'),     # was 0: sin(X) in e^( kept its X
+            ('INTEGRAL(cos(ln(X))/X,X,1,2)', '', 'sin(ln(2))'),
+            ('INTEGRAL(~sin(X)e^(cos(X)),X,0,1)', '', 'e^(cos(1))-e'),
+            ('INTEGRAL(cos(X)ln(sin(X)),X,1,2)', '', '-sin(2)+sin(1)+ln(sin(2))sin(2)-sin(1)ln(sin(1))'),
+            ('INTEGRAL(cos(X)ln(sin(X)),X,1,4)', '', 'SYMCE LIMIT'),
+            ('DERIVAT(e^(sin(X)),X,1)', '', 'e^(sin(1))cos(1)'),
+            ('DERIVAT(ln(sin(X)),X,1)', '', 'cos(1)/sin(1)'),
+            ('DERIVAT(Xln(cos(X)),X,1)', '', 'ln(cos(1))-sin(1)/cos(1)'),
+            ('DERIVAT(Xln(sin(X)),X,4)', '', 'DOMAIN'),
+            ('INTEGRAL(ln(X²-2X+1)(2X-2)/(X²-2X+1),X,0,2)', '', 'SYMCE LIMIT'),       # a pole at 1
+            ('INTEGRAL(2Xe^(X²),X,0,1)', '', 'e-1'),
+            ('INTEGRAL(1/cos(X)²,X,0,2)', '', 'SYMCE LIMIT'),
+            ('INTEGRAL(abs(X),X,~1,2)', '', '5/2'),
+            ('INTEGRAL(1/X²,X,1,1ᴇ99)', '', '1'),
+            ('INTEGRAL(e^(~X),X,0,1ᴇ99)', '', '1'),
+            ('INTEGRAL(1/(X²+1),X,~1ᴇ99,1ᴇ99)', '', 'π'),
+            ('INTEGRAL(1/X,X,1,1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('INTEGRAL(1/X²,X,~1,1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('INTEGRAL(e^(X)sin(X),X)', '', 'e^(X)sin(X)/2-e^(X)cos(X)/2'),
+            ('INTEGRAL(sin(X)²cos(X)³,X)', '', 'sin(X)³/3-sin(X)^5/5'),
+            ('INTEGRAL(ln(X)²,X)', '', 'Xln(X)²-2Xln(X)+2X'),
+            ('INTEGRAL(atan(X),X)', '', 'Xatan(X)-ln(X²+1)/2'),
+            ('INTEGRAL(asin(X),X)', '', 'Xasin(X)+√(1-X²)'),
             ('INTEGRAL(X,X,0,1)', '', '1/2'),
             ('INTEGRAL(1/X,X,1,2)', '', 'ln(2)'),
             ('INTEGRAL(sin(X),X,0,1)', '', '1-cos(1)'),
@@ -1699,6 +1757,33 @@ def calculus(rnd, n, eng, report):
             ('INTEGRAL(1/(X(X²+1)),X)', '', 'ln(abs(X²))/2-ln(X²+1)/2'),
             ('INTEGRAL(1/√(1-X²),X)', '', 'asin(X)'),
             ('INTEGRAL(1/√(4-X²),X)', '', 'asin(X/2)'),
+            ('INTEGRAL(√(4-X²),X)', '', 'X√(4-X²)/2+2asin(X/2)'),        # √ of a quadratic
+            ('INTEGRAL(√(X²+1),X)', '', 'X√(X²+1)/2+ln(X+√(X²+1))/2'),
+            ('INTEGRAL(√(X²-1),X)', '', 'X√(X²-1)/2-ln(abs(X+√(X²-1)))/2'),
+            ('INTEGRAL(1/√(X²+1),X)', '', 'ln(X+√(X²+1))'),
+            ('INTEGRAL(1/√(X²-4),X)', '', 'ln(abs(X+√(X²-4)))'),
+            ('INTEGRAL(X²/√(4-X²),X)', '', '2asin(X/2)-X√(4-X²)/2'),
+            ('INTEGRAL(√(4-X²),X,0,2)', '', 'π'),
+            ('INTEGRAL(√(1-X²),X,~1,1)', '', 'π/2'),
+            ('INTEGRAL(√(X²+1),X,0,1)', '', 'ln(1+√(2))/2+√(2)/2'),
+            ('INTEGRAL(1/√(4-X²),X,0,2)', '', 'π/2'),
+            ('INTEGRAL(X√(X²-4),X,~3,3)', '', 'SYMCE LIMIT'),  # was 0: not real between
+            ('INTEGRAL(√(4-X²),X,0,3)', '', 'SYMCE LIMIT'),
+            ('INTEGRAL(sin(X)^5,X,0,π)', '', '16/15'),
+            ('INTEGRAL(cos(X)^5,X,0,π/2)', '', '8/15'),
+            ('INTEGRAL(cos(X)^5,X)', '', 'sin(X)^5/5-2sin(X)³/3+sin(X)'),
+            ('INTEGRAL(ln(X)^3,X,1,e)', '', '6-2e'),
+            ('INTEGRAL(X*ln(X)^2,X)', '', 'X²ln(X)²/2-X²ln(X)/2+X²/4'),
+            ('LIMIT((e^(1/X))^X,X,1ᴇ99)', '', 'e'),                # (e^u)^v = e^(uv)
+            ('LIMIT((e^(2/X))^X,X,1ᴇ99)', '', 'e^(2)'),
+            ('DERIV((e^(X))^X,X)', '', '2Xe^(X²)'),
+            ('LIMIT(tan(X),X,π/2,1)', '', '-INFINITY'),            # a pole of tan: sin/cos
+            ('LIMIT(tan(X),X,π/2)', '', 'UNDEFINED'),
+            ('LIMIT(tan(2X),X,π/4,1)', '', '-INFINITY'),
+            ('LIMIT(tan(X)²,X,π/2)', '', '+INFINITY'),
+            ('LIMIT(tan(X)/X,X,π/2,1)', '', '-INFINITY'),          # π in the leading terms' signs
+            ('LIMIT(1/tan(X),X,π/2)', '', '0'),
+            ('LIMIT(tan(X),X,1)', '', 'tan(1)'),
             ('INTEGRAL(sin(X),X)', 'G', 'MODE'),
             ('LIMIT(sin(X)/X,X,0)', '', '1'),
             ('LIMIT((1-cos(X))/X²,X,0)', '', '1/2'),
@@ -1742,6 +1827,18 @@ def calculus(rnd, n, eng, report):
             ('SUM(1/X!,X,0,5)', '', '163/60'),
             ('SUM(Y^X,X,0,4)', '', 'Y^4+Y³+Y²+Y+1'),
             ('SUM(2^X,X,0,N)', '', '2^(N+1)-1'),
+            ('SUM(1/X!,X,0,1ᴇ99)', '', 'e'),
+            ('SUM(2^X/X!,X,0,1ᴇ99)', '', 'e^(2)'),
+            ('SUM(2^X/X!,X,1,1ᴇ99)', '', 'e^(2)-1'),
+            ('SUM(1/X!,X,3,1ᴇ99)', '', 'e-5/2'),
+            ('SUM((~1)^X/X!,X,0,1ᴇ99)', '', 'e^(-1)'),
+            ('SUM(X/X!,X,0,1ᴇ99)', '', 'e'),
+            ('SUM(X2^X/X!,X,1,1ᴇ99)', '', '2e^(2)'),
+            ('SUM(3/(2^X*X!),X,0,1ᴇ99)', '', '3e^(1/2)'),
+            ('SUM(X²/X!,X,0,1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('SUM(1/(X+1)!,X,0,1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('SUM(1/X!+1,X,0,1ᴇ99)', '', 'SYMCE LIMIT'),
+            ('SUM(Y^X/X!,X,0,1ᴇ99)', '', 'SYMCE LIMIT'),
             ('SUM((1/2)^X,X,0,1ᴇ99)', '', '2'),
             ('SUM(1/2^X,X,1,1ᴇ99)', '', '1'),
             ('SUM(5(0.9)^X,X,0,1ᴇ99)', '', '50'),
@@ -1802,8 +1899,52 @@ def calculus(rnd, n, eng, report):
             ('SOLVE(√(X)=~3,X)', '', 'NO SOLUTION'),
             ('SOLVE(abs(X)=2,X)', '', 'X=-2 or X=2'),
             ('SOLVE(abs(X-1)=2X,X)', '', 'X=1/3'),
+            # two bases: a bottom of e^( a^( is never 0
+            ('SOLVE(2^X=5e^(X),X)', '', 'X=ln(5)/(ln(2)-1)'),
+            ('SOLVE(2^X/e^(X)=1,X)', '', 'X=0'),
+            ('SOLVE(e^(2X)/e^(X)=3,X)', '', 'X=ln(3)'),
+            ('SOLVE(3*2^X/e^(X)=6,X)', '', 'X=ln(2)/(ln(2)-1)'),
+            ('SOLVE(2^X/(2e^(X))=5,X)', '', 'X=ln(10)/(ln(2)-1)'),
+            ('SOLVE(2^X/e^(X)=~5,X)', '', 'SYMCE LIMIT'),
+            # EXPAND( takes the i token (typed here as ⅈ)
+            ('EXPAND((2+3ⅈ)²)', '', '-5+12i'),
+            ('EXPAND((X+ⅈ)(X-ⅈ))', '', 'X²+1'),
+            ('EXPAND((2+3ⅈ)/(1-ⅈ))', '', '-1/2+5i/2'),
+            ('EXPAND(1/(X+ⅈ))', '', '(X-i)/(X²+1)'),
+            ('EXPAND(√(ⅈ))', '', 'SYMCE LIMIT'),
+            # FMIN FMAX of one sin( or cos(
+            ('FMAX(sin(X),X)', '', 'X=π/2+2πN'),
+            ('FMIN(cos(X),X)', '', 'X=π+2πN'),
+            ('FMIN(cos(X),X,0,5)', '', 'X=π'),
+            ('FMAX(cos(X),X,1,5)', '', 'X=1'),
+            ('FMIN(sin(X),X,0,π)', '', 'X=0 or X=π'),
+            ('FMAX(~3sin(2X+1)+4,X)', '', 'X=(3π-2)/4+πN'),
+            ('FMAX(sin(X)+X,X)', '', 'SYMCE LIMIT'),
+            # a phase and bounds longer than the buffers: refused, not written past them
+            ('FMAX(sin(123456X/78901+√(2)π/7654321),X)', '', 'SYMCE LIMIT'),
+            ('FMAX(sin(X),X,123456/78901+√(2)/7654321,987654/3211+√(3)/7654319)', '', 'SYMCE LIMIT'),
+            # multiples of 15°
+            ('LIMIT(Xcos(π/12),X,1)', '', '√(2)/4+√(6)/4'),
+            ('INTEGRAL(cos(X),X,0,π/12)', '', '√(6)/4-√(2)/4'),
+            ('LIMIT(Xtan(π/12),X,1)', '', '2-√(3)'),
+            # biquadratics fac() cannot split
+            ('SOLVE(X^4-5X²+2=0,X)', '', 'X=-√((5+√(17))/2) or X=-√((5-√(17))/2) or X=√((5-√(17))/2) or X=√((5+√(17))/2)'),
+            ('SOLVE(X^4+X²-1=0,X)', '', 'X=-√((√(5)-1)/2) or X=√((√(5)-1)/2)'),
+            ('CSOLVE(X^4+1=0,X)', '', 'X=(-√(2)-√(2)i)/2 or X=(-√(2)+√(2)i)/2 or X=(√(2)-√(2)i)/2 or X=(√(2)+√(2)i)/2'),
             ('SOLVE(√(X²)=X,X)', '', 'SYMCE LIMIT'),           # every X >= 0
-            ('SOLVE(√(X)+√(X+1)=3,X)', '', 'SYMCE LIMIT'),     # two roots
+            ('SOLVE(√(X)+√(X+1)=3,X)', '', 'X=16/9'),          # two roots
+            ('SOLVE(sin(X)²+cos(X)=1,X)', '', 'X=2πN or X=π/2+πN'),
+            ('SOLVE(cos(2X)=sin(X),X)', '', 'X=π/6+2πN or X=5π/6+2πN or X=3π/2+2πN'),
+            ('SOLVE(1/cos(X)=2,X)', '', 'X=π/3+2πN or X=5π/3+2πN'),
+            ('SOLVE(tan(X)=sin(X),X)', '', 'X=πN'),
+            ('SOLVE(tan(X)+1/tan(X)=2,X)', '', 'X=π/4+πN'),
+            ('SOLVE((1-cos(X))/sin(X)=0,X)', '', 'NO SOLUTION'),   # cos(X)=1 makes the bar 0
+            ('SOLVE(cos(X)^4=1,X)', '', 'X=πN'),
+            ('SOLVE(sin(X)+cos(X)=1,X)', '', 'X=2πN or X=π/2+2πN'),
+            ('SOLVE(sin(X)-cos(X)=√(2),X)', '', 'X=3π/4+2πN'),
+            ('SOLVE(cos(X)=cos(3X),X)', '', 'X=πN/2'),
+            ('SOLVE(cos(5X)=cos(X),X)', '', 'X=πN/3 or X=π/2+πN'),
+            ('SOLVE(sin(X)cos(X)=1/4,X,0,π)', '', 'X=π/12 or X=5π/12'),
             ('DISTANCE((X,0),(1,0))', '', 'abs(X-1)'),
             # a variable in an exponent: a kernel, on the home screen only
             ('X^X', '', 'X^X'),
@@ -2219,6 +2360,27 @@ def geometry(rnd, n, eng, report):
             ('LEG(5,3)', '', '4'),
             ('LEG(3,5)', '', 'DOMAIN'),
             ('CIRCLE((1,~2),3)', '', '(X-1)²+(Y+2)²=9'),
+            ('CIRCLE((0,0),~2)', '', 'DOMAIN'),
+            ('INCENTER((0,0),(1,1),(2,2))', '', 'NO SOLUTION'),
+            ('AREA((0,0),(2,2),(2,0),(0,2))', '', 'DOMAIN'),
+            ('AREA((0,0),(4,0),(1,3),(3,3))', '', 'SYMCE LIMIT'),
+            ('SOLVE(X²=A,X)', '', 'X=-√(A) or X=√(A)'),
+            ('SOLVE(X²-2AX=1,X)', '', 'X=A-√(A²+1) or X=A+√(A²+1)'),
+            ('SOLVE((X-1)²=A,X)', '', 'X=1-√(A) or X=1+√(A)'),
+            ('SOLVE(AX²=B,X)', '', 'X=-√(AB)/A or X=√(AB)/A'),
+            ('SOLVE(A=P(1+R)²,R)', '', 'R=(-P-√(AP))/P or R=(-P+√(AP))/P'),
+            ('SOLVE(√(X+1)=√(2X),X)', '', 'X=1'),
+            ('SOLVE(√(X+5)-√(X)=1,X)', '', 'X=4'),
+            ('SOLVE(abs(X-1)=abs(X+2),X)', '', 'X=-1/2'),
+            ('SOLVE(sin(2X)=cos(X),X)', '', 'X=π/6+2πN or X=π/2+πN or X=5π/6+2πN'),
+            ('SOLVE(cos(2X)=cos(X),X)', '', 'X=2πN or X=2π/3+2πN or X=4π/3+2πN'),
+            ('SOLVE(sin(2X)=sin(X),X)', '', 'X=πN or X=π/3+2πN or X=5π/3+2πN'),
+            ('SOLVE(sin(X)=cos(X),X)', '', 'X=π/4+πN'),
+            ('SOLVE(sin(X)=√(3)cos(X),X)', '', 'X=π/3+πN'),
+            ('SOLVE(2sin(X)+2cos(X)=0,X)', '', 'X=3π/4+πN'),
+            ('SOLVE(12sin(X)²-7sin(X)+1=0,X)', '', 'X=asin(1/4)+2πN or X=π-asin(1/4)+2πN or X=asin(1/3)+2πN or X=π-asin(1/3)+2πN'),
+            ('SOLVE(AX²+BX+C=0,X)', '', 'X=(-B-√(B²-4AC))/(2A) or X=(-B+√(B²-4AC))/(2A)'),
+            ('AREA((0,0),(1,1),(2,2),(3,3))', '', '0'),
             ('CIRCLE((0,0),(3,4))', '', 'X²+Y²=25'),
             ('CIRCLE((0,0),(2,0),(0,2))', '', '(X-1)²+(Y-1)²=2'),
             ('CIRCLE(X²+Y²-2X+4Y=4)', '', 'C=(1,-2),R=3'),
@@ -2252,6 +2414,19 @@ def geometry(rnd, n, eng, report):
         elif cmd == 'AREA':
             e = 'AREA(%s)' % ','.join(map(pt, ps))
             want = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(ps, ps[1:] + ps[:1]))) / 2
+            turn = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            m, bad = len(ps), None
+            if not want and any(turn(ps[0], ps[1], q) or turn(ps[0], ps[2], q) for q in ps):
+                bad = 'DOMAIN'          # no area, yet not all on one line
+            elif any(turn(ps[i], ps[i + 1], ps[k]) * turn(ps[i], ps[i + 1], ps[(k + 1) % m]) < 0 and
+                     turn(ps[k], ps[(k + 1) % m], ps[i]) * turn(ps[k], ps[(k + 1) % m], ps[i + 1]) < 0
+                     for i in range(m - 1) for k in range(i + 2, m) if i or k < m - 1):
+                bad = 'SYMCE LIMIT'     # two sides cross
+            if bad:
+                o = ask_fn(eng, report, ti(e), '')
+                if o != bad:
+                    report('AREA', ti(e), o if isinstance(o, bytes) else str(o).encode(), bad.encode())
+                continue
         elif cmd == 'INTERSECT':        # Y=x0X+y0 and Y=x1X+y1
             if x0 == x1:
                 continue
@@ -2414,7 +2589,7 @@ def desolve(eng, report):
         ("Y'+Y=sin(X) and Y(0)=1", 'Y=3e^(-X)/2+sin(X)/2-cos(X)/2'),
         ("Y'=3", 'Y=C+3X'),
         ("Y'+Y=X² and Y(0)=0", 'Y=X²-2X-2e^(-X)+2'),
-        ("Y'=X/Y", 'Y=√(X²+2C) or Y=-√(X²+2C)'),
+        ("Y'=X/Y", 'Y=-√(X²+2C) or Y=√(X²+2C)'),
         ("Y'=X/Y and Y(0)=2", 'Y=√(X²+4)'),
         ("Y'=~X/Y and Y(0)=~1", 'Y=-√(1-X²)'),
         ("Y'=Y²", 'Y=-1/(C+X)'),
@@ -2875,6 +3050,113 @@ def matrix(rnd, n, eng, report):
     return got
 
 
+def numbers(rnd, n, eng, report):
+    """Whole numbers past the engine's int32 coefficients: FACTOR and the Number menu, against sympy."""
+    got = {}
+
+    def check(name, q, want):
+        o = ask_fn(eng, report, ti(q))
+        if isinstance(o, bytes) and o[:1] == b'\x08':                 # a list: {1,2,4}
+            o = o.decode('latin-1').replace('\x08', '{').replace('\x09', '}').replace('+', ',')
+        if isinstance(o, bytes):
+            o = readable(o)
+        if o == want:
+            got[name] = got.get(name, 0) + 1
+        else:
+            report('NUMBER ' + name, ti(q), str(o).encode(), str(want).encode())
+
+    def factored(v):
+        if not v:
+            return '0'
+        sup = {1: '', 2: '²', 3: '³'}
+        f = sympy.factorint(abs(v))
+        return ('-' if v < 0 else '') + ('*'.join(str(q) + sup.get(e, '^%d' % e) for q, e in sorted(f.items())) or '1')
+
+    def value():
+        kind = rnd.randrange(5)
+        if kind == 0:                    # anything the calculator can type
+            return rnd.randrange(10 ** rnd.randint(1, 14))
+        if kind == 1:                    # two large primes: squfof()
+            return sympy.randprime(1000, 10 ** 7) * sympy.randprime(1000, 10 ** 7)
+        if kind == 2:                    # prime powers
+            q = sympy.randprime(2, 10 ** rnd.randint(1, 7))
+            e = 1
+            while q ** (e + 1) < 10 ** 14 and rnd.random() < 0.7:
+                e += 1
+            return q ** e
+        if kind == 3:
+            return sympy.randprime(2, 10 ** rnd.randint(1, 14))
+        return sympy.randprime(1000, 40000) ** 2 * sympy.randprime(2, 9000)
+
+    edges = [0, 1, 2, 3, 4, 1000, 997 * 997, 1009 * 1009, 1009 ** 3, 46411 ** 3, 999999, 1000000, 2147483647,
+             2147483648, 1234567890, 99999999999999, 9999991 ** 2, 99999999999973, 3215031751, 3474749660383]
+    for v in edges + [value() * rnd.choice((1, 1, 1, -1)) for _ in range(n)]:
+        check('FACTOR', 'FACTOR(%s)' % str(v).replace('-', '~'), factored(v))
+    for q, v in (('2^31-1', 2 ** 31 - 1), ('12!+1', 479001601), ('2^46', 2 ** 46), ('10^7*10^6', 10 ** 13),
+                 ('(2+3)^2*4', 100), ('15!/13!', 210)):
+        check('FACTOR', 'FACTOR(%s)' % q, factored(v))
+    for q in ('FACTOR(100000000000000)', 'FACTOR(2^47)', 'FACTOR(1000000000000000000001)'):
+        check('FACTOR', q, 'SYMCE LIMIT')
+    # the Number menu
+    def divs(v):
+        d = sympy.divisors(abs(v))
+        q = '{%s}' % ','.join(map(str, d))
+        return q if v and len(d) <= 32 and len(q) <= 64 else 'SYMCE LIMIT' if v else 'ARGUMENT'
+
+    def arg(v):
+        return str(v).replace('-', '~')
+
+    for v in [0, 1, 2, 3, 4, 12, 360, -12, 99999999999973] + [value() * rnd.choice((1, 1, 1, -1)) for _ in range(n // 2)]:
+        check('ISPRIME', 'ISPRIME(%s)' % arg(v), '1' if v > 1 and sympy.isprime(v) else '0')
+        q = sympy.nextprime(max(v, 1))
+        check('NEXTPRIME', 'NEXTPRIME(%s)' % arg(v), str(q) if q < 10 ** 14 else 'SYMCE LIMIT')
+        check('DIVISORS', 'DIVISORS(%s)' % arg(v), divs(v))
+    for _ in range(n):
+        a, b = value() * rnd.choice((1, -1)), value() % 10 ** rnd.randint(1, 14)
+        m = rnd.choice((1, 2, 97, value() or 5))
+        check('POWMOD', 'POWMOD(%s,%d,%d)' % (arg(a), b, m), str(pow(a, b, m)))
+    for q, want in (('ISPRIME(1/2)', 'SYMCE LIMIT'), ('ISPRIME(X)', 'SYMCE LIMIT'), ('ISPRIME(2,3)', 'ARGUMENT'),
+                    ('NEXTPRIME(X)', 'SYMCE LIMIT'), ('DIVISORS(100000000000000)', 'SYMCE LIMIT'),
+                    ('POWMOD(2,~1,5)', 'ARGUMENT'), ('POWMOD(2,3,0)', 'ARGUMENT'), ('POWMOD(2,3)', 'ARGUMENT'),
+                    ('POWMOD(2,3,X)', 'SYMCE LIMIT')):
+        check('edge', q, want)
+
+    # EXACT( against Python's integers
+    def term(d):
+        k = rnd.randrange(6 if d < 2 else 3)
+        if k == 0:
+            return str(rnd.randrange(1, 1000)), None
+        if k == 1:
+            v = rnd.randrange(0, 40)
+            return '%d!' % v, None
+        if k == 2:
+            return '%d^%d' % (rnd.randrange(1, 100), rnd.randrange(0, 40)), None
+        return '(%s%s%s)' % (term(d + 1)[0], rnd.choice('+-*'), term(d + 1)[0]), None
+
+    def value_of(q):
+        return eval(re.sub(r'(\d+)!', r'math.factorial(\1)', q).replace('^', '**'))
+
+    for _ in range(n * 2):
+        q = term(0)[0] + rnd.choice('+-*') + term(0)[0]
+        v = value_of(q)
+        want = str(v).replace('-', '-') if len(str(v)) <= 64 else 'SYMCE LIMIT'
+        o = ask_fn(eng, report, ti('EXACT(%s)' % q))
+        if isinstance(o, bytes):
+            o = readable(o)
+        # an intermediate past the working size refuses too: never a wrong digit
+        if o == want:
+            got['EXACT'] = got.get('EXACT', 0) + 1
+        elif o != 'SYMCE LIMIT':
+            report('NUMBER EXACT', ti('EXACT(%s)' % q), str(o).encode(), want.encode())
+        else:
+            got['EXACT refused'] = got.get('EXACT refused', 0) + 1
+    for q, want in (('100!/99!', 'SYMCE LIMIT'), ('30!/28!', '870'), ('7/2', 'SYMCE LIMIT'), ('2^~1', 'SYMCE LIMIT'),
+                    ('0^0', 'SYMCE LIMIT'), ('1/0', 'SYMCE LIMIT'), ('X+1', 'SYMCE LIMIT'), ('0', '0'),
+                    ('10^63', '1' + '0' * 63), ('10^64', 'SYMCE LIMIT'), ('3-10', '-7')):
+        check('EXACT edge', 'EXACT(%s)' % q, want)
+    return got
+
+
 def main():
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 3000
     rnd = random.Random(20260926)
@@ -2999,7 +3281,7 @@ def main():
             if a is None:
                 continue
             back = ask(eng, bytes([ANS]), a, 1)
-            if back != a:
+            if back != a and not (back and same_value(back, fvalue(a))):    # two roots may swap places
                 report('ANS', bytes([ANS]), back, a)
             spelt = bytes([LP]) + a + bytes([RP])
         t = bytes(render(tree(rnd, rnd.randint(1, 3)), rnd))
@@ -3076,6 +3358,9 @@ def main():
     print('DESOLVE answered: %s' % ', '.join('%s %d' % kv for kv in sorted(desolve(eng, report).items())))
 
     print('nested answered: %s' % ', '.join('%s %d' % kv for kv in sorted(nested(lambda t, a, mp: ask(eng, t, a, mp), report).items())))
+
+    num = numbers(rnd, n // 8, eng, report)
+    print('whole numbers answered: %s' % ', '.join('%s %d' % kv for kv in sorted(num.items())))
 
     print('prgm answered: %s' % ', '.join('%s %d' % kv for kv in sorted(prgm(eng, report).items())))
 

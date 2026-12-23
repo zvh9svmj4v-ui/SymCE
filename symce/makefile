@@ -116,6 +116,7 @@ check: bin/SYMCE.8xp bin/host/engine_cli bin/host/minipoly_cli bin/host/graph_cl
 	@python3 ../tools/graph_check.py | tail -2
 	@python3 ../tools/steps_check.py | tail -1
 	@python3 ../tools/width_check.py | tail -1
+	@python3 ../tools/help_check.py | tail -3
 	@python3 ../tools/mkfont.py check
 
 # bigapp.py's no-room case installs tools/emu/old/SYMCE1.8xv, an early build

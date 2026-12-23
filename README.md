@@ -29,6 +29,9 @@ MIDPOINT((1,2),(4,7))   -> (5/2,9/2)
   triangle centres, transformations). The same tabs sit in **2nd MATH**.
 - **Step-by-step solutions:** `steps(solve(2X+3=7,X))`, `steps(deriv(X²sin(X),X))`,
   `steps(factor(X²-5X+6))` show one move per step (2nd MATH, Algebra tab).
+- **Formulas:** `+` on a menu item shows its help and the formulas that go with
+  it, and `Formulas ►` in the Algebra menu has fifteen topics, from trig
+  identities to physics.
 - Anything SymCE can't answer exactly is left to the OS, unchanged.
 
 ## Solving equations
@@ -36,7 +39,10 @@ MIDPOINT((1,2),(4,7))   -> (5/2,9/2)
 `SOLVE` gives exact solutions, square roots included: `SOLVE(X²=2,X)` gives
 `X=-√(2) or X=√(2)`. It also solves inequalities (`SOLVE(X²-2X-3≤0,X)` gives
 `-1≤X≤3`) and systems of equations (`SOLVE({X+Y=3,X-Y=1},{X,Y})` gives
-`X=2 and Y=1`). `CSOLVE` finds complex roots.
+`X=2 and Y=1`), some with squares too (`SOLVE({XY=6,X+Y=5},{X,Y})`). With
+letters, `SOLVE(AX²+BX+C=0,X)` gives the quadratic formula. `CSOLVE` finds
+complex roots, and `NSOLVE(X=cos(X),X)` gives one decimal solution when there
+is no exact one.
 
 ## Derivatives, integrals and limits
 
@@ -45,11 +51,17 @@ MIDPOINT((1,2),(4,7))   -> (5/2,9/2)
 normal lines, Taylor polynomials, sums, products, arc length, and
 differential equations (`DESOLVE(Y'=2Y,X,Y)` gives `Y=Ce^(2X)`).
 
+## Whole numbers
+
+`FACTOR(1234567890)` gives `2*3²*5*3607*3803`, and `EXACT(2^100)` shows all 31
+digits. The Number menu also has primes, divisors, gcd and lcm.
+
 ## TI-BASIC programs
 
 A TI-BASIC program can use the CAS. Write SymCE commands straight into the
 program, for example `FACTOR(X²-1)→Str1` or `Disp FACTOR(X²-1)`. In the program
-editor, type the command name in capitals with ALPHA, then `(`. The answer is a
+editor, pick the command from 2nd MATH, or type its name in capitals with ALPHA,
+then `(`. The answer is a
 string. `expr("FACTOR(X²-1)")` works too. Your program is never changed: SymCE
 runs a hidden copy of it. A program whose last line is a SymCE command shows
 that answer in place of `Done`.
@@ -63,9 +75,9 @@ Full command list, install steps and known limits: [docs/USAGE.md](docs/USAGE.md
 2. Send `SYMCE.8xp` and every `SYMCE#.8xv` to the calculator's **Archive**
    (together they no longer fit in RAM).
 3. Run `prgmSYMCE` through an ASM launcher (OS 5.8.4 blocks `Asm(`; AsmHook
-   works). It installs the SymCE flash app, about 660 KB, and needs about
-   1.1 MB of free archive while installing. Later upgrades: APPS → SymCE → 5.
-4. **APPS → SymCE** opens the settings: `1` CAS on/off, `2` insert or TI cursor, `3` Evo or TI font, `4` the GRAPH key (SymCE's full-screen grapher or TI's own), `5` run `prgmSYMCE` (upgrade with no AsmHook2).
+   works). It installs the SymCE flash app, about 823 KB, and needs about
+   1.3 MB of free archive while installing. Later upgrades: APPS → SymCE → 5.
+4. **APPS → SymCE** opens the settings: `1` CAS on/off, `2` insert or TI cursor, `3` Evo or TI font, `4` the GRAPH key (SymCE's full-screen grapher or TI's own), `5` run `prgmSYMCE` (upgrade with no AsmHook2), `6` TRACE snap, `7` parenthesis colors.
 5. The **GRAPH** key now opens SymCE's own full-screen grapher (all 320×240 pixels); CLEAR or 2nd QUIT leaves it for the home screen. It has TRACE, ZOOM, 2nd CALC and 2nd DRAW, in Function, Parametric, Polar and Seq mode, and draws the stat plots; what it leaves to TI is in [docs/USAGE.md](docs/USAGE.md). APPS → SymCE → 4 switches the key back to TI's graph.
 
 ## Build

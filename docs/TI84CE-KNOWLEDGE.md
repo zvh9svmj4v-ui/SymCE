@@ -579,7 +579,7 @@ the menu. Everything else (ENTER marking, A=2, A=0) is the same in both.
    ("Six tabs") and each item's text at A=1 with `_PutS` + `EraseEOL`. A
    command item types; a submenu item opens the popup at that submenu, where
    LEFT/CLEAR go up to its tab's menu. Everything else returns Z.
-   Off the home screen (program editor) TEST is stock.
+   In the program editor the tabs are there too (see the program editor entry below); elsewhere TEST is stock.
 
 **Why ALPHA+DOWN** (*measured*, 5.8.4, both modes). At the home screen:
 ALPHA+GRAPH opens the graph (`cxCurApp 0x44`) before any hook call;
@@ -2426,7 +2426,7 @@ Web TRACE on TI (measured; SymCE does one sequence natively, two or more go to T
 
 ## Graph Ans (*measured* 2026-10-07)
 - The OS creates empty equations (size word 0) for the Y variables when the grapher or Y= context runs, so "Yn does not exist" is not the test for a free slot: ChkFindSym `03 5E 1n 00` finds it, with DE at the size word; free = not found or size 0. graphAns (main.asm) picks the first such n.
-- symce_engine mode bit 0x80: no entry is parsed, lastAns is the answer (0xFF real: the Ans token) and a trailing `04 5E 1n` stores it (finish, mode 3). main.asm builds that 3-byte entry in OP5 and calls symce_engine with the C stack convention (7 arguments of 3 bytes: a `ld h,0` after `ld hl,addr` leaves the upper byte, so len was 0xD00003 until `ld hl,3`).
+- symce_engine mode **0x81** (MODE_WRAP is exactly 0x80; until 2026-12-22 the engine tested bit 7 alone, so in 6.1.1 Graph Ans went to the TI-BASIC wrapper, did nothing and wiped Ans): no entry is parsed, lastAns is the answer (0xFF real: the Ans token) and a trailing `04 5E 1n` stores it (finish, mode 3). main.asm builds that 3-byte entry in OP5 and calls symce_engine with the C stack convention (7 arguments of 3 bytes: a `ld h,0` after `ld hl,addr` leaves the upper byte, so len was 0xD00003 until `ld hl,3`).
 - The ALPHA+DOWN pick travels as menu_key's return value (item typed text 0x7F): hook.c `.Lmback` jumps through the word at `_symce_hook_end + 10` (graphAns) when it is nonzero, abandoning the hook frame like menuKey does (counter at 0xD0265B decremented, then JForceCmdNoChar or the monitor's key dispatch 0x8C49F).
 - tools/emu copies of SYMCE*.8xv are not rebuilt by `make`: copy bin/SYMCE.8xp and bin/SYMCE*.8xv there (or `make emu`) before running emulator tests, or they test the old app.
 
@@ -2445,6 +2445,11 @@ Web TRACE on TI (measured; SymCE does one sequence natively, two or more go to T
 - CATALOG up = `menuCurrent` (0xD00824) 0x46, measured with the catalog open vs. the home screen (cxCurApp stays 0x40, `catalogCurrent` keeps its old value on the home screen, so neither tells). The raw hook sees the opening key 0x3E while menuCurrent is still 0. The Text( markers are two bytes `A5 5A` (GWX 0xD0FB12, GWY 0xD0FB16; picked token GWP 0xD0FB14): GW is the engine's work pool, so a single byte can be stale from any CAS answer. `tools/emu/stale.py` pokes them from a patched copy of prgmSYMCE (first instruction jumps to a stub that pokes when the hook is armed; APPS > SymCE > 5 runs it) and checks CLEAR, ENTER and a MATH pick on the home screen. `Asm(` and a bare asm program do nothing on OS 5.8.4.
 - Catalog paging in Text(: the raw hook sees ALPHA up/down as codes 7/8 (letters and arrows pass through); the catalog marker (GWY) is cleared only when menuCurrent != 0x46 (catalog gone) or on ENTER (5/6)/CLEAR (9), never by other keys, so paging then ENTER still pastes. A token whose letters run past the right edge is drawn per character: those that fit are drawn, the rest dropped (DiagnosticOff from 30 px left of the edge matches TI). Token strings are up to 15 chars (DiagnosticOff 13).
 - Harness (draw suite): one long TI session drops keys (the baseline bc7b608 full `trace.py draw` derailed from circBot on too; same cases pass in small batches). drawcmp now runs 10 cases per session and pauses 150 ms every 4 cursor moves (8 left penE flaky); full suite 45/45.
+
+## Formulas menu (2026-12-22)
+- Menu 14, Algebra's last item. A topic's typed text is `~`: popup() turns its ENTER into +, and hkey() looks F up by the label, so a topic's label must differ from every submenu title in F (hence "Sequences and Series": "SERIES" is taken).
+- The 2nd MATH Alg tab now has all 14 items (tabs[] count 14, codes 0x0C 0x0D): Graph Ans is reachable there too.
+- In F, a `\010` integral before a `/` joins the numerator: bracket the integrand.
 
 ## Commands inside commands (nested(), 2026-10-07)
 
@@ -2656,7 +2661,7 @@ Spike: a log-only parser hook inside the SymCE flash app (tools/emu/basic_p0.py,
 - The installer hands the parser slot back to AsmHook2 (same as CAS off) before DeleteApp of an old SymCE; a plain MEM-menu delete clears the slot, so ASM programs need APPS > AsmHook2 again (lifecycle.py reopens it).
 - Stack threshold now stackBot + 3950 (3396 worst measured by stack.py + 512 + 27 B call frame; worst-case left 618); top-level and 1-3 nested prgm levels still answer (basic.py T10).
 - **Hand-typed programs (measured, tools/emu/basic.py H1-H5):** a program typed with ALPHA spells `FACTOR(` in six capital-letter tokens (46 41 43 54 4F 52), not the lowercase BB B0.. tokens only SymCE's menus type. Before the fix `Disp expr("FACTOR(X^2-1)")` showed `0` (the OS multiplies the letters, all 0) and `expr("SOLVE(X^2-4=0,X)")->Str1` errored, so P1 never ran for a user program. Now `symce_engine` in MODE_PRGM copies the entry into `work + SYMCE_WORK + 2*NSB` (free behind nested()'s buffers, below STOFF) with every exact command name from `cmds` followed by `(`, outside string literals, turned into the lowercase tokens; the rest of the engine is untouched. A name inside a string, a near miss (`FACTO(2)`) and the home screen stay the OS's. Stack.py worst after the change 3386 B used, 628 left.
-- **The program editor has none of SymCE's menus (measured, edit buffer + screen):** reached with a Goto from an error (cx 0x46). `2nd MATH` is the stock MATH/TEST menu (`2nd MATH 1` inserts `=` 6A, inside quotes too); `ALPHA` then `DOWN` is just ALPHA + cursor-down (the cursor moves a line, a following `1` types a digit). No SymCE command can be inserted in the editor by SymCE's own keys; only capital letters typed by hand (now accepted in expr( strings).
+- **SymCE's menus in the program editor** (cx 0x46, *measured* 30-line program). Stock `ALPHA`+`DOWN` is PAGE DOWN, so it is not taken over. No free chord found: `ALPHA ENTER` reaches the raw key hook exactly like `ENTER` (key 05, shiftFlags 01), `2nd UP/DOWN` never reach it. So the way in is the Alg/Calc/Geo tabs of `2nd MATH` (menu.c `menu_tab` answers at cx 0x46 too). A tab pick hands key 0x21 to the editor, which drops it, and neither the homescreen hook (A=1) nor the raw key hook sees it. So `menu_edit` acts on the pick key while TEST is up: it returns CLEAR to the OS (closes the menu), stores the item at 0xD0EE1F and fakes a waiting key (kbdScanCode 0xD00587, bit 3 of 0xD00080); at that next raw-hook call it types the item in insert mode. CLEAR ends the editor's insert mode, so the old bit is saved with the item. Programs need CAPITAL letter tokens for bare commands (lowercase BB xx gives ERR:SYNTAX), so the editor gets capitals. The help screen from a tab (`+`) left the menu's pixels on screen after CLEAR in the editor (cause not found), so `+` is ignored there.
 
 ## Bare SymCE commands in TI-BASIC programs: P2 (2026-11-02, branch p2-bare, measured on 5.8.4)
 Lines typed with ALPHA letters, `FACTOR(X²-1)→Str1` or `Disp EXPAND((X+1)²)`, give the same answer `expr("...")` did in P1. The user's program is never written: it runs as a hidden, protected, OS-made copy and is left byte-identical (N1..N7 check the original's VAT data pointer and body bytes, and that no copy is left after the next home entry).
@@ -2681,3 +2686,53 @@ Lines typed with ALPHA letters, `FACTOR(X²-1)→Str1` or `Disp EXPAND((X+1)²)`
 - **PBUF (save buffer under the prompt line):** 0xD0FB20, a byte per pixel (palette index 0..15, or 16+i for that colour's shade over white, 11 = white), 12 rows x 168 = 2016 B, exactly the room below SB (0xD10300) (`_Static_assert`). A pixel that is neither (two shades overlapping) comes back white. Build the 32-entry colour table once per pass: calling `pal()`/`pshade()` per pixel and per index cost ~150 ms per bar (TRACE took 400 ms to show its bar, table.py and trace.py timings broke).
 - **ENTER in the X=/T= box redraws the plot** (the box, 19 rows at y=220, covers the plot's foot): the label strip is saved and drawn again (`labsave`, `tlabel`). Cost: one full draw (Par, 3 curves ~1 s; recursive Seq several s). TI redraws too.
 - **Timing in tests:** keys typed during a draw are read after it, so a wait after `enter` on a typed number must cover the redraw (`trace.py` `WR`, w1500; recursive Seq w5000).
+
+## Formulas under the + help (2026-12-22, build 7, measured on 5.8.4)
+- `F[]` in menu.c: name NUL text NUL, the text `label\nformula\n` pairs; an empty text borrows the next entry's; submenu titles are names too (matched without case by `hfind`). `f_tok` turns a formula into the tokens the steps screen's `s_mx` draws, so fractions, roots, powers and matrices needed no new drawing code. Two codes exist only there: `01 xx` = large-font glyph xx, `05` = plus or minus (a `+` with a line under it; the font has none).
+- A `-` right after `^` must be the negative token 0xB0, not 0x71: `s_mx` ends a term at 0x71 and `sin^-1(a)` came out as `sin - 1(a)`.
+- Large-font glyphs confirmed on the emulator: 0x08 integral, 0xC6 sigma, 0x80..0x83 subscript digits, 0xC4 pi, 0x1E / 0x1F up and down arrows.
+- `tools/help_check.py` (in `make check`): each example of `H[]` goes through the engine and must give the answer the help shows; line widths; the brackets and buffer sizes of `F[]`. It does not check that a formula is true mathematics: that was done once by hand and with sympy.
+- `make -C symce OUT=bin/build7` builds into another folder and leaves the shipped `symce/bin/SYMCE*` alone.
+
+## LIMIT: 0 times infinity, and x -> infinity as 1/t (2026-12-22, engine.c)
+- `lscale` used to put a kernel's limit in for it even where something growing multiplied it: `LIMIT(Xsin(1/X),X,1E99)` gave 0, `(e^(1/X))^X` 1, `sin(X)e^(1/X)` at 0+ 0. `lsafe()` refuses those now.
+- A LIMIT at +-infinity that fails is read again with the letter as +-1/itself (`s->flip`, `s->fs`, in the atom parser) and taken at 0+, where the series code answers: 1, 1/2 for `X^2(1-cos(1/X))`, ln(2) for `X(2^(1/X)-1)`. Not when steps( is logging, so `steps(LIMIT(..))` still refuses these.
+- `exact()` returns 2 at tan's pole and `apply()` refuses: tan(pi/2) used to stay as a symbol in DERIVAT, LIMIT, SUM and INTEGRAL bounds.
+- Known, open: `LIMIT(sqrt(X)sin(1/X),X,-1E99)` answers 0 though it is undefined over the reals; AREA of a crossed vertex order whose halves do not cancel prints the shoelace value.
+
+## NSOLVE, nested definite integrals, the step log (2026-12-22, build 9, engine.c)
+
+- **NSOLVE stack** (measured with a -DSTKPAINT build): the first version, with `fp_t` passed by value, needed about 1.85 KB in the worst chain and did not fit in the 4 KB C stack under `command()`. Passing `fp_t` by pointer fixed it. Any new recursive evaluator here: pass numbers by pointer and measure with `tools/emu/stack.py`; 512 bytes must stay free. Tightest entries of build 9: DESOLVE with a starting value, about 600 bytes left.
+- **Constant kernels:** `evalat()` now makes e^(sin(1)) and ln(sin(2)) kernels of their own at each limit. Kernel slots (NV) run out fast, so slots no live rational uses are reused. A side effect: the order of terms in an answer depends on slot order, so a test must compare values, not text.
+- **A kernel's sign** is proved (`ksign`: each term's sign from its kernels', all terms alike; sin, cos and ln only of a rational number) before anything is divided by it or taken out of a root; when it cannot be proved, SYMCE LIMIT.
+- **Printing must not change a number.** `putroot()` scaled the root by the common denominator to print (1+√(5))/2 and left it scaled; harmless at the end of a command, wrong with `steps(`, where the solver goes on with that root. `putroot()` puts it back now. Any function that prints a step gets this rule. `tools/steps_same.py` compares steps(X) with X on the whole corpus and on random entries.
+- **Step log:** st[1] (count) and st[68..69] (end offset) go together. `steps_show` walks st[1] steps from STHDR to find the answer, so resetting only the count makes it show the first old step as the answer.
+
+## Bottoms in SOLVE, compound SOLVE, systems (2026-12-23, build 11, engine.c)
+
+- **A bottom that cancels still counts.** `reduce()` drops a common factor and with it the values where the entry is undefined. `barred()` keeps those bottoms and every root is tested against them; a root whose test cannot be decided gives SYMCE LIMIT. Before, `2^X/3^X=4` answered 2.
+- **abs in ln and odd powers.** `ln(abs(X))` may lose its abs only when the argument is proved positive. "One term with a positive number" is not a proof: every letter's power must be even (mask `mono & 0x111111`), powers of pi and e excepted.
+- **SOLVE with and/or** (`compound()`) runs `engine()` once for each part, inside `command()`: 457 + 213 bytes of frames on top. Measured worst case 2,219 bytes used, 1,795 left. A deeper caller (DESOLVE, steps of a nested command) must not reach it.
+- **Pool views:** `get(s)` and `tmp(s)` hand out the same slots; `tmp` is only the `poly_t *` view. A `rat_t *` from `tmp()` compiles with a warning and works, but use `get()`.
+- **eZ80 `unsigned` is 24 bits:** six 4-bit powers (one per letter or kernel) fill it exactly, so a mask over all of them is 0x111111 and nothing is left above.
+- **Two equations with squares** (`sqsolve`, `monosolve`): X alone to the first power, or X squared alone in both. Each pair is put back in both equations (`pairok`) before it is printed.
+
+## Wide answers and MAXOUT (*measured* 2026-12-22)
+
+- Raising MAXOUT from 64 to 120 tokens answers 3 more of 68 textbook entries and 2 more of 932 test entries. Not worth the RAM and the second scroll view.
+
+## Test traps (2026-12-23)
+
+- `CEmu` aborts with `Assertion failed: (sched_active(id))` now and then; the test then reports a FAIL with an empty or short screen. `lifecycle`, `hist` and `errs` were all hit once and passed on the next run. Look for that line before believing a failure.
+- Test mirrors hold links to other checkouts. A plain `cp` onto a link writes through it: `ln -sf` or remove the link first.
+- `steps_same.py` takes SEED then N. The other way round it checks only a handful of entries and still says BAD 0.
+- **The battery check eats a finger-like press too** (*measured* 2026-12-23, 80 digits at 100 ms down, 100 ms up, seven start offsets each). Plain OS without SymCE, 6.1.1, build 10 and build 11 each lost exactly one digit at exactly one offset, a different one per build. So one lost key at a repeatable place, on one build only, is this and no regression; a retry must start at another moment (`stack.py` shifts each attempt by 170 ms).
+
+- **The OS needs more than 8 s to move an 800 KB app** after an app above it is deleted. `lifecycle.py` pressed keys 8 s after the delete and failed ("app moved up by delete") on two builds; with 20 s (`SYMCE_RELOC_MS`) it passes. The hook pointer had moved correctly each time.
+
+## Two traps of build 12 (2026-12-23, engine.c)
+
+- **A kernel that vanishes at a point still has a domain.** `evalat()` frees kernels no longer used, to save slots. At X=0 the term X^3*ln(X) loses its ln(X), so its slot was freed before ln(0) was looked at, and DERIVAT answered 0. The domain check now comes before the free. It holds for integrals too: a bound where a kernel does not exist is refused in both directions.
+- **One local array costs every caller.** Ten `term_t` in a branch of `calc2()` took 128 bytes of its frame (379, now 251), because ez80-clang reserves a frame once for the whole function. DESOLVE runs INTEGRAL at its deepest point, so 443 of the 4,096 stack bytes were left there instead of the required 512. Buffers of a rare branch belong in a NOINLINE function of their own. `tools/emu/stack.py` on a -DSTKPAINT build finds it; run it after any change to `calc2`, `engine` or `command`.
+- **Stack of build 12** (*measured*, stack.py, 125 runs): worst 3,456 bytes used, 558 left (`ic_dbl_exp`, Classic); the DESOLVE entries with sin leave 572. A program calling SymCE deep in nested prgm levels may start with 64 bytes less than the home screen, so about 490 are left there: do not let the worst case grow.
+- **engine_device.py on build 12**: four programs (alg 148,509 B, int 144,279, ls 141,532, side 142,124; the limit is 150,000), 2,466 entries, every answer byte for byte the host's. New engine code outside the NODESOLVE, NOALG, NOLS and NOCALC blocks breaks or bloats these builds without touching the app: compile the splits after adding a feature. Moving a condition around a function that stays where it is leaves the app byte-identical (checked with cmp).
