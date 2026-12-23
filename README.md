@@ -7,10 +7,16 @@ inside the home screen. Type `2X+2X` and press ENTER: the stock OS says `0`
 (it plugs in X), SymCE says `4X`.
 
 If you are looking for a CAS program for the TI-84 Plus CE, this is one: exact
-algebra, factoring, equation solving, derivatives, integrals and limits, like
-the CAS on a TI-89 or TI-Nspire CX CAS, but on the TI-84 Plus CE you already
-have. It is a flash app, so it works on the calculator itself, with no computer
-needed after install.
+algebra, factoring, equation solving, derivatives, integrals and limits, with
+step-by-step solutions, like the CAS on a TI-89 or TI-Nspire CX CAS, but on the
+TI-84 Plus CE you already have. It is a free flash app, so it works on the
+calculator itself, with no computer needed after install.
+
+**[Download the latest version](https://github.com/zvh9svmj4v-ui/SymCE/releases/latest)**
+and see [how to install it](docs/install.md).
+
+![TI-84 Plus CE home screen with SymCE: factor(X²-5X+6) = (X-3)(X-2), solve(X²-2X-1=0,X) = 1-√2 or 1+√2, integral of X² from 0 to 2 = 8/3](docs/images/ti-84-plus-ce-cas-home-screen.png)
+![Step-by-step solution of 2X+3=7 on the TI-84 Plus CE](docs/images/ti-84-plus-ce-solve-equation-steps.png)
 
 ```
 (X+1)^2                 -> X²+2X+1
@@ -33,6 +39,12 @@ MIDPOINT((1,2),(4,7))   -> (5/2,9/2)
   it, and `Formulas ►` in the Algebra menu has fifteen topics, from trig
   identities to physics.
 - Anything SymCE can't answer exactly is left to the OS, unchanged.
+
+Guides with examples: [solve equations with steps](docs/solve-equations.md),
+[factor and expand polynomials](docs/factor-polynomials.md),
+[derivatives, integrals and limits](docs/calculus.md),
+[full-screen graphs](docs/full-screen-graph.md),
+[CAS in TI-BASIC programs](docs/ti-basic-cas.md).
 
 ## Solving equations
 
@@ -68,10 +80,20 @@ that answer in place of `Done`.
 
 Full command list, install steps and known limits: [docs/USAGE.md](docs/USAGE.md).
 
+## Which calculators, and which tests
+
+SymCE runs on the TI-84 Plus CE with OS 5.8.4 only. On any other OS version the
+installer stops and writes nothing.
+
+The [SAT](https://satsuite.collegeboard.org/digital/what-to-bring-do/calculator-policy)
+and the [ACT](https://www.act.org/content/dam/act/unsecured/documents/ACT-calculator-policy.pdf)
+do not allow CAS software, so remove SymCE before you take them, and check the
+rules of any other test.
+
 ## Install
 
 1. Download `SYMCE.8xp` and the `SYMCE#.8xv` files from the latest
-   [release](../../releases/latest), or build them (below).
+   [release](https://github.com/zvh9svmj4v-ui/SymCE/releases/latest), or build them (below).
 2. Send `SYMCE.8xp` and every `SYMCE#.8xv` to the calculator's **Archive**
    (together they no longer fit in RAM).
 3. Run `prgmSYMCE` through an ASM launcher (OS 5.8.4 blocks `Asm(`; AsmHook
@@ -100,8 +122,8 @@ make -C symce emu           # real ROM in CEmu: crashes, end-to-end keys, instal
 `make check` fuzzes the engine against sympy (and against its predecessor,
 byte for byte) and runs the assembled hook under `tools/ez80sim.py`.
 `make emu` needs [CEmu](https://github.com/CE-Programming/CEmu) and a ROM
-dumped from your own calculator: see [tools/rom-setup.md](tools/rom-setup.md)
-and [tools/emu/README.md](tools/emu/README.md). No ROM or TI OS file is in
+dumped from your own calculator: see [tools/rom-setup.md](https://github.com/zvh9svmj4v-ui/SymCE/blob/main/tools/rom-setup.md)
+and [tools/emu/README.md](https://github.com/zvh9svmj4v-ui/SymCE/blob/main/tools/emu/README.md). No ROM or TI OS file is in
 this repository.
 
 ## Layout

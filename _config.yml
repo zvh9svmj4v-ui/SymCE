@@ -1,5 +1,5 @@
 title: SymCE
-description: "CAS for the TI-84 Plus CE: exact algebra, calculus, equation solving and step-by-step solutions on the home screen, plus a fast full-screen grapher. A flash app. Code written with AI (Claude Code); use at your own risk."
+description: "Free CAS (computer algebra system) for the TI-84 Plus CE: exact algebra, calculus, equation solving and step-by-step solutions on the home screen, plus a fast full-screen grapher. Code written with AI (Claude Code); use at your own risk."
 plugins:
   - jekyll-sitemap
   - jekyll-seo-tag
@@ -8,3 +8,51 @@ exclude:
   - tools
 webmaster_verifications:
   google: 6BzFg6g0q7SBmefItuMaNZ9IE50H-jAxAqNRoRkPSu8
+# Page titles and descriptions for search engines. A page without a title here uses its first heading.
+defaults:
+  - scope:
+      path: ""
+    values:
+      image: /docs/images/ti-84-plus-ce-cas-home-screen.png
+  - scope:
+      path: docs/history
+    values:
+      sitemap: false
+  - scope:
+      path: README.md
+    values:
+      title: "TI-84 Plus CE CAS app: algebra and calculus with steps"
+      description: "Free CAS (computer algebra system) for the TI-84 Plus CE. Solve equations step by step, factor, and find exact derivatives, integrals and limits on the home screen."
+  - scope:
+      path: docs/solve-equations.md
+    values:
+      description: "Solve linear and quadratic equations, systems, inequalities and trig equations exactly on a TI-84 Plus CE, with step-by-step solutions. Free CAS app."
+  - scope:
+      path: docs/factor-polynomials.md
+    values:
+      description: "Factor and expand polynomials, simplify fractions and do partial fractions on a TI-84 Plus CE, with exact answers and steps. Free CAS app."
+  - scope:
+      path: docs/calculus.md
+    values:
+      description: "Exact derivatives, integrals, limits, sums and differential equations on a TI-84 Plus CE, with steps and built-in formulas. Free CAS app."
+  - scope:
+      path: docs/install.md
+    values:
+      description: "How to install SymCE, a free CAS app, on a TI-84 Plus CE with OS 5.8.4: the files to send, the installer, and what its messages mean."
+  - scope:
+      path: docs/full-screen-graph.md
+    values:
+      description: "A faster grapher for the TI-84 Plus CE that fills the whole 320x240 screen: function, parametric, polar and sequence graphs, trace, zoom and calc."
+  - scope:
+      path: docs/ti-basic-cas.md
+    values:
+      description: "Factor, solve, differentiate and integrate from inside a TI-BASIC program on the TI-84 Plus CE. The answer comes back as a string."
+  - scope:
+      path: docs/USAGE.md
+    values:
+      title: "SymCE command reference for the TI-84 Plus CE"
+      description: "Every SymCE command with its syntax, examples and limits: algebra, calculus, geometry, matrices, graphs and settings on the TI-84 Plus CE."
+  - scope:
+      path: docs/TI84CE-KNOWLEDGE.md
+    values:
+      description: "Reverse-engineering notes on TI-84 Plus CE OS 5.8.4 (eZ80): hooks, OS addresses, flags, flash apps, MathPrint and the traps found while writing SymCE."
